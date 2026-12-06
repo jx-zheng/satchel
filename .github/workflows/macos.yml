@@ -147,7 +147,9 @@ jobs:
           git checkout HEAD -- Satchel SatchelCore project.yml
           xcodegen generate
       - name: Compare snapshot MD5s
-        run: python3 ci/check_snapshot_md5.py "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/snap"
+        run: |
+          python3 ci/check_snapshot_md5.py "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/snap"
+          python3 ci/check_keyboard_cover.py "$RUNNER_TEMP/snap"
       - name: Compare PDF output with the permission branch
         timeout-minutes: 25
         run: |
