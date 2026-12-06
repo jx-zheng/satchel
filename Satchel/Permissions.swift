@@ -203,6 +203,14 @@ enum PermissionClassifier {
     }
 }
 
+@_silgen_name("AEDeterminePermissionToAttemptTarget")
+private func satchelDetermineAutomationPermission(
+    _ target: UnsafePointer<AEAddressDesc>,
+    _ eventClass: AEEventClass,
+    _ eventID: AEEventID,
+    _ askUserIfNeeded: UInt8
+) -> OSStatus
+
 @MainActor
 enum PermissionProbe {
     private static let promptedPrefix = "satchel.permission.prompted."
@@ -364,11 +372,11 @@ enum PermissionProbe {
         }
         guard created == 0 else { return .notDetermined }
         defer { AEDisposeDesc(&desc) }
-        let result = AEDeterminePermissionToAttemptTarget(
+        let result = satchelDetermineAutomationPermission(
             &desc,
             AEEventClass(kCoreEventClass),
             AEEventID(kAEOpenApplication),
-            Boolean(askUserIfNeeded ? 1 : 0)
+            askUserIfNeeded ? 1 : 0
         )
         switch result {
         case 0:
