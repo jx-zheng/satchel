@@ -171,6 +171,7 @@ jobs:
           set -euo pipefail
           APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
           test -n "$APP"
+          test -x "$APP/Contents/MacOS/Satchel"
           mkdir -p "$RUNNER_TEMP/snap"
           rm -f "$RUNNER_TEMP/snap/leak.done" "$RUNNER_TEMP/snap/perf.json"
           "$APP/Contents/MacOS/Satchel" --perf "$RUNNER_TEMP/snap" &
