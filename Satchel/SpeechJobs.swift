@@ -38,7 +38,7 @@ enum SpeechJobs {
                 progress(Double(index) / Double(max(1, total)))
             }
         }
-        if pieces.isEmpty { throw ToolError(message: "No speech was recognized. On-device recognition may need a language download in System Settings.") }
+        if pieces.isEmpty { throw ToolError(message: "No speech was recognized.") }
         let plain = pieces.map(\.text).joined(separator: " ")
         let timestamped = pieces.map { "\(stamp($0.start))  \($0.text)" }.joined(separator: "\n")
         var srt = ""
@@ -50,7 +50,7 @@ enum SpeechJobs {
 
     static func speak(text: String, language: String, progress: @escaping (Double) -> Void) async throws -> URL {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw ToolError(message: "Type something to speak.") }
+        guard !trimmed.isEmpty else { throw ToolError(message: "No text to speak.") }
         let folder = try Outputs.directory(in: .musicDirectory, subfolder: "Satchel")
         let name = "Speech-\(Self.fileStamp()).wav"
         let output = folder.appendingPathComponent(name)

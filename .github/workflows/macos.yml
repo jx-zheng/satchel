@@ -21,6 +21,8 @@ jobs:
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
+      - name: Check copy
+        run: python3 ci/check_copy.py
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Snapshot the previous design
@@ -146,10 +148,17 @@ jobs:
           rm -rf Satchel SatchelCore Satchel.xcodeproj
           git checkout HEAD -- Satchel SatchelCore project.yml
           xcodegen generate
-      - name: Compare snapshot MD5s
+      - name: Compare snapshots
         run: |
-          python3 ci/check_snapshot_md5.py "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/snap"
+          python3 ci/check_snapshot_copy.py "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/snap" "$RUNNER_TEMP/copy-diff"
           python3 ci/check_keyboard_cover.py "$RUNNER_TEMP/snap"
+      - name: Upload changed snapshot pairs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: satchel-copy-snapshots
+          path: ${{ runner.temp }}/copy-diff
+          if-no-files-found: error
       - name: Compare PDF output with the permission branch
         timeout-minutes: 25
         run: |

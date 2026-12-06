@@ -42,6 +42,52 @@ final class CatalogTests: XCTestCase {
         let placeholders = Set(ToolRegistry.all.filter { $0.status == .placeholder }.map(\.id))
         XCTAssertEqual(placeholders, [])
     }
+
+    func testUserFacingCopyAvoidsBannedWords() {
+        let patterns = [
+            #"\boops\b"#, #"\benjoy\b"#, #"\bgreat\b"#, #"\bsorry\b"#, #"\bunfortunately\b"#,
+            #"\bawesome\b"#, #"\bwonderful\b"#, #"\bamazing\b"#, #"\byay\b"#,
+            "something went wrong", #"\bmight\b"#, "could potentially", #"\bmay\b"#,
+            "in many cases", #"\bsimply\b"#, #"\bjust\b"#, #"\beasily\b"#,
+            #"\bexperience\b"#, #"\bsolution\b"#, #"\bseamless\b"#, #"\bpowerful\b"#,
+            #"\brobust\b"#, #"\binsights\b"#, #"\bunlock\b"#, #"\bstreamline\b"#,
+            #"\beffortless\b"#, #"\belevate\b"#,
+            "at your fingertips", "all in one place", "swiss army", "get started",
+            "drag and drop to begin"
+        ]
+        var corpus: [(String, String)] = []
+        for tool in ToolRegistry.all {
+            corpus.append((tool.name, "name \(tool.id.rawValue)"))
+            corpus.append((tool.summary, "summary \(tool.id.rawValue)"))
+        }
+        for category in ToolCategory.allCases {
+            corpus.append((category.title, "title \(category.rawValue)"))
+            corpus.append((category.tagline, "tagline \(category.rawValue)"))
+        }
+        for kind in PermissionKind.allCases {
+            corpus.append((kind.displayName, "permission \(kind.rawValue)"))
+        }
+        for id in ToolID.allCases {
+            for requirement in ToolPermissionAudit.requirements(for: id) {
+                corpus.append((requirement.reason, "reason \(id.rawValue) \(requirement.kind.rawValue)"))
+            }
+            corpus.append((ToolPermissionAudit.reason(for: id, kind: .camera), "fallback \(id.rawValue)"))
+        }
+        XCTAssertGreaterThan(corpus.count, 200)
+        for (text, label) in corpus {
+            let lower = text.lowercased()
+            for pattern in patterns {
+                let range = lower.range(of: pattern, options: .regularExpression)
+                XCTAssertNil(range, "\(label) matched \(pattern): \(text)")
+            }
+            XCTAssertFalse(text.contains("!"), "\(label) has an exclamation: \(text)")
+            let emoji = text.unicodeScalars.contains { scalar in
+                let value = Int(scalar.value)
+                return (0x1F300...0x1FAFF).contains(value) || (0x2600...0x27BF).contains(value)
+            }
+            XCTAssertFalse(emoji, "\(label) has an emoji")
+        }
+    }
 }
 
 final class SearchTests: XCTestCase {

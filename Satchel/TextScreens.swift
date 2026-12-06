@@ -38,7 +38,7 @@ private struct WordCounterTool: View {
                 stat("No spaces", count.charactersNoSpaces)
                 stat("Sentences", count.sentences)
                 stat("Lines", count.lines)
-                stat("Reading", count.readingMinutes == 0 ? "—" : "\(count.readingMinutes) min")
+                stat("Reading", "\(count.readingMinutes) min")
             }
         }
         .onChange(of: model.draft(for: .wordCounter)) { _, text in
