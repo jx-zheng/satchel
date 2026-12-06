@@ -32,7 +32,7 @@ enum ToolCatalog {
           "film", .working,
           ["mp4", "mov", "m4v", "format", "transcode"]),
         t(.resizeVideo, "Resize Video", .video,
-          "Set a new pixel width and height for a video.",
+          "Set a pixel width and height. Keeps the aspect ratio.",
           "aspectratio", .working,
           ["scale", "1080", "720", "dimensions"]),
         t(.cropRotateVideo, "Crop & Rotate Video", .video,
@@ -136,7 +136,7 @@ enum ToolCatalog {
           "pencil.tip", .working,
           ["markup", "arrow", "draw", "annotate"]),
         t(.watermark, "Watermark", .images,
-          "Stamp text onto pictures and save the copies.",
+          "Stamp text onto the picture. Saves name-marked.ext in the same folder.",
           "textformat", .working,
           ["copyright", "stamp", "overlay"]),
 
@@ -290,7 +290,7 @@ enum ToolCatalog {
           "archivebox", .working,
           ["compress", "archive", "ditto", "unzip"]),
         t(.organizeDownloads, "Organize Downloads", .files,
-          "List the folder for each Downloads file, then move the files.",
+          "Group Downloads by kind, then move the files.",
           "folder.badge.gearshape", .working,
           ["downloads", "sort", "tidy"]),
 
