@@ -281,6 +281,6 @@ public enum ToolPermissionAudit {
             return match.reason
         }
         let name = ToolRegistry.byID[id]?.name ?? "this tool"
-        return "Satchel needs \(kind.displayName) permission so \(name) can finish."
+        return "Satchel needs \(kind.displayName) permission for \(name)."
     }
 }

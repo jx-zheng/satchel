@@ -130,7 +130,7 @@ private struct BatteryTool: View {
 enum BatteryReader {
     static func read() -> [String] {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
-        guard service != 0 else { return ["No internal battery was found. Desktop Macs often have none."] }
+        guard service != 0 else { return ["No internal battery was found."] }
         defer { IOObjectRelease(service) }
         var properties: Unmanaged<CFMutableDictionary>?
         guard IORegistryEntryCreateCFProperties(service, &properties, kCFAllocatorDefault, 0) == KERN_SUCCESS,
@@ -286,7 +286,7 @@ private struct StorageTool: View {
     @State private var pending: URL?
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.storageExplorer)) {
-            PrimaryButton(title: "Scan common space hogs", enabled: true) { scan() }
+            PrimaryButton(title: "Scan large home folders", enabled: true) { scan() }
             if permission.issue != nil || simulatedPermissionDenied != nil {
                 PermissionBannerSlot(coordinator: permission)
             }

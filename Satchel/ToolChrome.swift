@@ -69,9 +69,9 @@ struct ComingSoonView: View {
     var body: some View {
         ToolPage(tool: tool) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Coming soon")
+                Text("Not built yet")
                     .font(.system(size: 22, weight: .semibold))
-                Text("This tool is listed so you can find it, but it is not built in this version. Nothing is uploaded, and nothing is changed on disk.")
+                Text("This tool is in the catalog. It is not built in this version. It does not upload files or write to disk.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
