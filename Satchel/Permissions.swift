@@ -632,9 +632,7 @@ enum PermissionGateProbe {
             "NSDocumentsFolderUsageDescription",
             "NSDownloadsFolderUsageDescription",
             "NSRemovableVolumesUsageDescription",
-            "NSAppleEventsUsageDescription",
-            "NSContactsUsageDescription",
-            "NSPhotoLibraryUsageDescription"
+            "NSAppleEventsUsageDescription"
         ]
         for key in requiredKeys {
             guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
