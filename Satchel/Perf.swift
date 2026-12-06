@@ -41,7 +41,9 @@ enum PerfRun {
         window.contentView = host
         window.orderFrontRegardless()
         host.layoutSubtreeIfNeeded()
-        try? await Task.sleep(nanoseconds: 600_000_000)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        await WebPDFSession.shared.prewarm()
+        try? await Task.sleep(nanoseconds: 350_000_000)
         let categories: [ToolCategory?] = [nil] + ToolCategory.allCases.map { Optional($0) }
         for category in categories {
             model.category = category

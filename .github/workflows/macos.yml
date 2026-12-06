@@ -148,6 +148,47 @@ jobs:
           xcodegen generate
       - name: Compare snapshot MD5s
         run: python3 ci/check_snapshot_md5.py "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/snap"
+      - name: Compare PDF output with the permission branch
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          NEW="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -x "$NEW/Contents/MacOS/Satchel"
+          git fetch --depth=1 origin 7dcdd851821453f65266d05088b5059ce672704b
+          rm -rf Satchel SatchelCore Satchel.xcodeproj
+          git checkout 7dcdd851821453f65266d05088b5059ce672704b -- Satchel SatchelCore project.yml
+          xcodegen generate
+          xcodebuild -project Satchel.xcodeproj -scheme Satchel -configuration Release -derivedDataPath "$RUNNER_TEMP/dd-pdf3" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          OLD="$(find "$RUNNER_TEMP/dd-pdf3/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -x "$OLD/Contents/MacOS/Satchel"
+          mkdir -p "$RUNNER_TEMP/pdf-old-run" "$RUNNER_TEMP/pdf-old" "$RUNNER_TEMP/pdf-new" "$RUNNER_TEMP/pdf-equiv"
+          set +e
+          "$OLD/Contents/MacOS/Satchel" --selftest "$RUNNER_TEMP/pdf-old-run"
+          set -e
+          find "$RUNNER_TEMP/pdf-old-run" -name '*.pdf' -print
+          SHEET="$(find "$RUNNER_TEMP/pdf-old-run" -name 'sheet-sheet.pdf' | head -1)"
+          NOTES="$(find "$RUNNER_TEMP/pdf-old-run" -name 'notes-notes.pdf' | head -1)"
+          PAGE="$(find "$RUNNER_TEMP/pdf-old-run" -name 'page.pdf' | head -1)"
+          test -n "$SHEET" && test -n "$NOTES" && test -n "$PAGE"
+          cp "$SHEET" "$RUNNER_TEMP/pdf-old/excel.pdf"
+          cp "$NOTES" "$RUNNER_TEMP/pdf-old/markdown.pdf"
+          cp "$PAGE" "$RUNNER_TEMP/pdf-old/webpage.pdf"
+          rm -rf Satchel SatchelCore Satchel.xcodeproj
+          git checkout HEAD -- Satchel SatchelCore project.yml
+          xcodegen generate
+          "$NEW/Contents/MacOS/Satchel" --pdf-samples "$RUNNER_TEMP/pdf-new"
+          "$NEW/Contents/MacOS/Satchel" --pdf-equiv "$RUNNER_TEMP/pdf-old" "$RUNNER_TEMP/pdf-new" "$RUNNER_TEMP/pdf-equiv"
+          mkdir -p "$RUNNER_TEMP/pdf-equiv/pr3" "$RUNNER_TEMP/pdf-equiv/current"
+          cp "$RUNNER_TEMP/pdf-old/"*.pdf "$RUNNER_TEMP/pdf-equiv/pr3/"
+          cp "$RUNNER_TEMP/pdf-new/"*.pdf "$RUNNER_TEMP/pdf-equiv/current/"
+          find "$RUNNER_TEMP/pdf-equiv" -type f -exec ls -lh {} \;
+      - name: Upload PDF comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: satchel-pdf-equiv
+          path: ${{ runner.temp }}/pdf-equiv
+          if-no-files-found: error
       - name: Self-test
         id: verify
         timeout-minutes: 25

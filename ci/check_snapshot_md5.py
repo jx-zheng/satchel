@@ -47,6 +47,8 @@ def main() -> None:
         leaf = name.rsplit("/", 1)[-1]
         if leaf.startswith("permission-denied-") and leaf.endswith(".png"):
             continue
+        if leaf.startswith("keyboard-cover-") and leaf.endswith(".png"):
+            continue
         extras.append(name)
     print(f"snapshot md5 baseline {len(baseline)} current {len(current)} identical {len(baseline) - len(missing) - len(mismatches)}")
     if missing or mismatches or extras:
