@@ -135,9 +135,9 @@ jobs:
         timeout-minutes: 20
         run: |
           set -euo pipefail
-          git fetch --depth=1 origin d12dd66138fc4b7ef1514c8eea724b24d79626f6
+          git fetch --depth=1 origin 4ede0b854691cf6b9181e1c5d55a1df0aca6c6eb
           rm -rf Satchel SatchelCore Satchel.xcodeproj
-          git checkout d12dd66138fc4b7ef1514c8eea724b24d79626f6 -- Satchel SatchelCore project.yml
+          git checkout 4ede0b854691cf6b9181e1c5d55a1df0aca6c6eb -- Satchel SatchelCore project.yml
           xcodegen generate
           xcodebuild -project Satchel.xcodeproj -scheme Satchel -configuration Release -derivedDataPath "$RUNNER_TEMP/dd-base" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
           APP="$(find "$RUNNER_TEMP/dd-base/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"

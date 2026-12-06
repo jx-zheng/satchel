@@ -38,7 +38,7 @@ enum SpeechJobs {
                 progress(Double(index) / Double(max(1, total)))
             }
         }
-        if pieces.isEmpty { throw ToolError(message: "No speech was recognized.") }
+        if pieces.isEmpty { throw ToolError(message: "No speech was recognized. Download the language in System Settings > Keyboard > Dictation, then try again.") }
         let plain = pieces.map(\.text).joined(separator: " ")
         let timestamped = pieces.map { "\(stamp($0.start))  \($0.text)" }.joined(separator: "\n")
         var srt = ""

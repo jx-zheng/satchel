@@ -27,11 +27,11 @@ Strings changed: 22, plus the README.
 | Video, sound, pictures, documents, and the small chores that pile up. The files stay here. | Video, sound, pictures, documents, and file chores on this Mac. Nothing leaves the machine. |
 | Tools you open will line up here. | Opened tools are listed in this row. |
 | Beautify Screenshot | Frame Screenshot |
-| Change a video’s pixel size, keeping the shape if you want. | Set a new pixel width and height for a video. |
-| Stamp text onto pictures so copies are easy to recognize. | Stamp text onto pictures and save the copies. |
+| Change a video’s pixel size, keeping the shape if you want. | Set a pixel width and height. Keeps the aspect ratio. |
+| Stamp text onto pictures so copies are easy to recognize. | Stamp text onto the picture. Saves name-marked.ext in the same folder. |
 | Turn Markdown into a PDF you can read and share. | Turn a Markdown file into a PDF. |
 | Count words, characters, lines, and a rough reading time. | Count words, characters, and lines. Reading time uses 200 words a minute. |
-| Preview a sort of Downloads into folders by kind, then move the files. | List the folder for each Downloads file, then move the files. |
+| Preview a sort of Downloads into folders by kind, then move the files. | Group Downloads by kind, then move the files. |
 | See what is filling the disk, including common space hogs, and trash what you choose. | Measure caches, backups, logs, and Downloads, then trash what you choose. |
 | Scan common space hogs | Scan large home folders |
 | Transcribe, translate, and reshape text | Transcribe, translate, count, and edit text |
@@ -42,7 +42,7 @@ Strings changed: 22, plus the README.
 | Coming soon | Not built yet |
 | This tool is listed so you can find it, but it is not built in this version. Nothing is uploaded, and nothing is changed on disk. | This tool is in the catalog. It is not built in this version. It does not upload files or write to disk. |
 | No internal battery was found. Desktop Macs often have none. | No internal battery was found. |
-| No speech was recognized. On-device recognition may need a language download in System Settings. | No speech was recognized. |
+| No speech was recognized. On-device recognition may need a language download in System Settings. | No speech was recognized. Download the language in System Settings > Keyboard > Dictation, then try again. |
 | Type something to speak. | No text to speak. |
 | Reading value "—" when the count is zero | 0 min |
 
