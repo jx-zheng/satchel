@@ -129,7 +129,7 @@ enum Snapshotter {
             let appKitURL = folder.appendingPathComponent("keyboard-cover-appkit-\(schemeName).png")
             let swiftURL = folder.appendingPathComponent("keyboard-cover-swiftui-\(schemeName).png")
             do {
-                try KeyboardCover.shared.writeSnapshot(to: appKitURL, size: coverSize)
+                try KeyboardCover.shared.writeSnapshot(to: appKitURL, size: coverSize, appearance: appearance)
                 let reference = ZStack {
                     Color.black.opacity(0.92)
                     VStack(spacing: 16) {

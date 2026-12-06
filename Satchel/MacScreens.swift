@@ -576,7 +576,8 @@ final class KeyboardCover {
         panel.level = .screenSaver
         panel.backgroundColor = NSColor.black.withAlphaComponent(0.92)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentView = coverContent(size: screen.frame.size)
+        panel.appearance = NSApp.effectiveAppearance
+        panel.contentView = coverContent(size: screen.frame.size, appearance: NSApp.effectiveAppearance)
         panel.makeKeyAndOrderFront(nil)
         self.panel = panel
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
@@ -593,8 +594,9 @@ final class KeyboardCover {
         return true
     }
 
-    func writeSnapshot(to url: URL, size: NSSize) throws {
-        let view = coverContent(size: size)
+    func writeSnapshot(to url: URL, size: NSSize, appearance: NSAppearance.Name) throws {
+        let named = NSAppearance(named: appearance)
+        let view = coverContent(size: size, appearance: named)
         view.wantsLayer = true
         view.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.92).cgColor
         let window = NSWindow(
@@ -604,18 +606,24 @@ final class KeyboardCover {
             defer: false
         )
         window.isOpaque = true
+        window.appearance = named
+        view.appearance = named
         window.backgroundColor = NSColor.black.withAlphaComponent(0.92)
         window.contentView = view
         window.orderFrontRegardless()
         view.layoutSubtreeIfNeeded()
+        let previousAppearance = NSAppearance.current
+        NSAppearance.current = named
         RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         view.layoutSubtreeIfNeeded()
         view.displayIfNeeded()
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            NSAppearance.current = previousAppearance
             window.close()
             throw ToolError(message: "No bitmap for the keyboard cover.")
         }
         view.cacheDisplay(in: view.bounds, to: rep)
+        NSAppearance.current = previousAppearance
         guard let png = rep.representation(using: .png, properties: [:]) else {
             window.close()
             throw ToolError(message: "Could not encode the keyboard cover.")
@@ -624,28 +632,33 @@ final class KeyboardCover {
         window.close()
     }
 
-    private func coverContent(size: NSSize) -> NSView {
+    private func coverContent(size: NSSize, appearance: NSAppearance?) -> NSView {
         let content = NSView(frame: NSRect(origin: .zero, size: size))
+        content.appearance = appearance
         let title = NSTextField(labelWithString: "Keyboard paused")
         title.font = .systemFont(ofSize: 36, weight: .bold)
         title.textColor = .white
         title.alignment = .center
+        title.appearance = appearance
         let detail = NSTextField(labelWithString: "Wipe the keys. Hold Escape, or click Done.")
         detail.font = .systemFont(ofSize: 13)
         detail.textColor = NSColor.white.withAlphaComponent(0.8)
         detail.alignment = .center
+        detail.appearance = appearance
         doneTarget.onPress = { [weak self] in self?.hide() }
         let button = NSButton(title: "Done", target: doneTarget, action: #selector(CoverDoneTarget.press))
         button.bezelStyle = .rounded
+        button.appearance = appearance
         let stack = NSStackView(views: [title, detail, button])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 16
+        stack.appearance = appearance
         stack.translatesAutoresizingMaskIntoConstraints = false
         content.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor)
+            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor, constant: -1)
         ])
         return content
     }
