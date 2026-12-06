@@ -213,24 +213,27 @@ enum LaunchMeasurer {
 
 final class StallWatch {
     private(set) var maxGap = 0.0
-    private var timer: Timer?
+    private var timer: DispatchSourceTimer?
     private var last = Date()
 
     func start() {
         last = Date()
-        let timer = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(20), repeating: .milliseconds(20), leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
             guard let self else { return }
             let now = Date()
             let gap = now.timeIntervalSince(self.last)
             if gap > self.maxGap { self.maxGap = gap }
             self.last = now
         }
-        RunLoop.main.add(timer, forMode: .common)
+        timer.resume()
         self.timer = timer
     }
 
     func stop() {
-        timer?.invalidate()
+        timer?.setEventHandler {}
+        timer?.cancel()
         timer = nil
     }
 
