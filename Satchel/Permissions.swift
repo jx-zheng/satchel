@@ -472,6 +472,7 @@ struct PermissionBanner: View {
             }
             HStack(spacing: 10) {
                 Button("Open System Settings", action: onOpenSettings)
+                    .keyboardShortcut(.defaultAction)
                     .buttonStyle(.borderedProminent)
                     .tint(Palette.accent)
                 Button("Retry", action: onRetry)
@@ -631,9 +632,7 @@ enum PermissionGateProbe {
             "NSDocumentsFolderUsageDescription",
             "NSDownloadsFolderUsageDescription",
             "NSRemovableVolumesUsageDescription",
-            "NSAppleEventsUsageDescription",
-            "NSContactsUsageDescription",
-            "NSPhotoLibraryUsageDescription"
+            "NSAppleEventsUsageDescription"
         ]
         for key in requiredKeys {
             guard let value = Bundle.main.object(forInfoDictionaryKey: key) as? String, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
