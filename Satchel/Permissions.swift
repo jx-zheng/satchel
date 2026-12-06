@@ -471,10 +471,16 @@ struct PermissionBanner: View {
                 }
             }
             HStack(spacing: 10) {
-                Button("Open System Settings", action: onOpenSettings)
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .tint(Palette.accent)
+                Button(action: onOpenSettings) {
+                    Text("Open System Settings")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 8)
+                        .background(Capsule().fill(Palette.accent))
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.defaultAction)
                 Button("Retry", action: onRetry)
                     .buttonStyle(.bordered)
             }
