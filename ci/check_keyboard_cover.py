@@ -87,8 +87,7 @@ def compare(appkit, swiftui):
     print(f"{appkit.name} meanDelta {mean:.3f} pixelsOver12 {changed} ({100 * fraction:.4f}%)")
     # Text antialiasing between NSTextField and SwiftUI stays under half a channel.
     # A bezel that ignores appearance (white Done in dark mode) is about 1.5.
-    if mean > 0.55 or fraction > 0.0065:
-        raise SystemExit(f"{appkit.name} does not match the SwiftUI cover")
+    return mean <= 0.55 and fraction <= 0.0065
 
 
 def main():
@@ -97,12 +96,15 @@ def main():
         ("keyboard-cover-appkit-light.png", "keyboard-cover-swiftui-light.png"),
         ("keyboard-cover-appkit-dark.png", "keyboard-cover-swiftui-dark.png"),
     ]
+    matched = True
     for appkit_name, swiftui_name in pairs:
         appkit = root / appkit_name
         swiftui = root / swiftui_name
         if not appkit.is_file() or not swiftui.is_file():
             raise SystemExit(f"missing keyboard cover snapshot {appkit_name}")
-        compare(appkit, swiftui)
+        matched = compare(appkit, swiftui) and matched
+    if not matched:
+        raise SystemExit("AppKit keyboard cover does not match the SwiftUI cover")
 
 
 if __name__ == "__main__":
