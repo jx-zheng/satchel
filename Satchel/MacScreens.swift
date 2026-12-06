@@ -658,7 +658,7 @@ final class KeyboardCover {
         content.addSubview(stack)
         NSLayoutConstraint.activate([
             stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor, constant: -1)
+            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor, constant: 1)
         ])
         return content
     }
