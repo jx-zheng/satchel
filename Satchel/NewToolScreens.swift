@@ -6,6 +6,7 @@ import SatchelCore
 struct DownloadVideoTool: View {
     @Environment(\.satchelSnapshot) private var snapshot
     @StateObject private var permission = PermissionCoordinator(tool: .downloadVideo)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var link = ""
     @State private var allowPageTool = true
     @State private var running = false
@@ -34,7 +35,9 @@ struct DownloadVideoTool: View {
             PrimaryButton(title: running ? "Downloading…" : "Download", enabled: link.contains("://") && !running) {
                 run()
             }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             if running {
                 ProgressView(value: progress).progressViewStyle(.linear)
             }
@@ -71,6 +74,12 @@ struct DownloadVideoTool: View {
         let pages = allowPageTool
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         Task {
+            guard await permission.ensure(.downloadsFolder, retry: { run() }) else {
+                running = false
+                failed = false
+                message = ""
+                return
+            }
             do {
                 let folder = try Outputs.directory(in: .downloadsDirectory, subfolder: "Satchel")
                 let saved = try await VideoDownload.save(urlString: current, directory: folder, allowPageTool: pages) { value in

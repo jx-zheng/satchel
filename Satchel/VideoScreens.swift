@@ -380,6 +380,7 @@ private struct MediaInfoTool: View {
 private struct RecordScreenTool: View {
     @StateObject private var recorder = DisplayRecorder()
     @StateObject private var permission = PermissionCoordinator(tool: .recordScreen)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.recordScreen)) {
             Text("macOS will ask for screen recording permission the first time. The movie is saved in Movies/Satchel.")
@@ -388,7 +389,9 @@ private struct RecordScreenTool: View {
             PrimaryButton(title: recorder.recording ? "Stop and save" : "Record display", enabled: true) {
                 Task { await toggle() }
             }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             if recorder.recording { ProgressView().controlSize(.small) }
             Text(recorder.message).font(.system(size: 13))
             if let url = recorder.output, !recorder.recording {
@@ -503,6 +506,7 @@ final class DisplayRecorder: NSObject, ObservableObject, SCStreamOutput, SCStrea
 
 private struct RecordAudioTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .recordAudio)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var recorder: AVAudioRecorder?
     @State private var recording = false
     @State private var message = ""
@@ -516,7 +520,9 @@ private struct RecordAudioTool: View {
             PrimaryButton(title: recording ? "Stop" : "Record", enabled: true) {
                 Task { await toggle() }
             }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             Text(message).font(.system(size: 13))
             if let file, !recording {
                 Button("Reveal in Finder") { Outputs.reveal(file) }

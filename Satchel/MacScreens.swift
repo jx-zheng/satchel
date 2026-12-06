@@ -280,13 +280,16 @@ private struct ClipboardTool: View {
 
 private struct StorageTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .storageExplorer)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var rows: [(String, URL, Int64)] = []
     @State private var message = ""
     @State private var pending: URL?
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.storageExplorer)) {
             PrimaryButton(title: "Scan common space hogs", enabled: true) { scan() }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             ForEach(rows, id: \.1.path) { row in
                 HStack {
                     VStack(alignment: .leading) {
@@ -366,6 +369,7 @@ private struct StorageTool: View {
 
 private struct WiFiTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .wifiPassword)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var message = "Looks up the current network, then asks the keychain for its saved password."
     @State private var qr: NSImage?
     var body: some View {
@@ -373,7 +377,9 @@ private struct WiFiTool: View {
             Text(message).textSelection(.enabled)
             if let qr { Image(nsImage: qr).interpolation(.none).frame(width: 160, height: 160) }
             PrimaryButton(title: "Show password", enabled: true) { load() }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
         }
     }
 
@@ -427,6 +433,7 @@ private struct WiFiTool: View {
 
 private struct UninstallTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .uninstallApp)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var app: URL?
     @State private var extras: [URL] = []
     @State private var message = ""
@@ -434,7 +441,9 @@ private struct UninstallTool: View {
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.uninstallApp)) {
             PrimaryButton(title: "Choose an app", enabled: true) { choose() }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             if let app { Text(app.path).font(.system(size: 12)) }
             ForEach(extras, id: \.path) { Text($0.path).font(.system(size: 11)).lineLimit(1) }
             PrimaryButton(title: "Move to Trash", enabled: app != nil) { confirm = true }
@@ -661,6 +670,7 @@ final class DeadPixelCover: NSObject {
 
 private struct EjectTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .ejectDisks)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var names: [String] = []
     @State private var urls: [URL] = []
     @State private var message = ""
@@ -670,7 +680,9 @@ private struct EjectTool: View {
             PrimaryButton(title: "List removable disks", enabled: true) { refresh() }
             ForEach(names, id: \.self) { Text($0) }
             PrimaryButton(title: "Eject all", enabled: !urls.isEmpty) { confirm = true }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             Text(message).foregroundStyle(.secondary)
         }
         .confirmationDialog("Eject \(names.joined(separator: ", "))?", isPresented: $confirm) {
@@ -712,13 +724,16 @@ private struct EjectTool: View {
 
 private struct LoginTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .loginItems)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var files: [URL] = []
     @State private var pending: URL?
     @State private var message = ""
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.loginItems)) {
             PrimaryButton(title: "Refresh", enabled: true) { load() }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             ForEach(files, id: \.path) { url in
                 HStack {
                     Text(url.deletingPathExtension().lastPathComponent).lineLimit(1)
@@ -774,6 +789,7 @@ private struct LoginTool: View {
 
 private struct QuarantineTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .fixDamaged)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var app: URL?
     @State private var info = ""
     @State private var confirm = false
@@ -782,7 +798,9 @@ private struct QuarantineTool: View {
             PrimaryButton(title: "Choose an app", enabled: true) { choose() }
             Text(info).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
             PrimaryButton(title: "Clear quarantine", enabled: app != nil) { confirm = true }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
         }
         .confirmationDialog("Remove the quarantine flag so macOS will try to open this app?", isPresented: $confirm) {
             Button("Clear quarantine", role: .destructive) { clear() }

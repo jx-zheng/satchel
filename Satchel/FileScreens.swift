@@ -22,6 +22,7 @@ struct FileToolScreen: View {
 
 private struct QRTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .qrCode)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var text = "https://"
     @State private var image: NSImage?
     @State private var read = ""
@@ -37,7 +38,9 @@ private struct QRTool: View {
             DropZone(prompt: "Or drop an image to read a code", types: MediaTypes.images, multiple: false) { urls in
                 if let url = urls.first { decode(url) }
             }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             if !read.isEmpty { Text(read).textSelection(.enabled) }
             Text(message).foregroundStyle(.secondary)
         }
@@ -63,18 +66,24 @@ private struct QRTool: View {
     private func save() {
         guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
-        do {
-            let folder = try Outputs.directory(in: .downloadsDirectory, subfolder: "Satchel")
-            let url = folder.appendingPathComponent("QR-\(Int(Date().timeIntervalSince1970)).png")
-            try ImageFiles.write(cg, to: url, type: .png, quality: nil)
-            permission.clear()
-            message = "Saved \(url.lastPathComponent)"
-            Outputs.reveal(url)
-        } catch {
-            if permission.handleError(error, targetURL: downloads, retry: { save() }) {
+        Task {
+            guard await permission.ensure(.downloadsFolder, retry: { save() }) else {
                 message = ""
-            } else {
-                message = error.localizedDescription
+                return
+            }
+            do {
+                let folder = try Outputs.directory(in: .downloadsDirectory, subfolder: "Satchel")
+                let url = folder.appendingPathComponent("QR-\(Int(Date().timeIntervalSince1970)).png")
+                try ImageFiles.write(cg, to: url, type: .png, quality: nil)
+                permission.clear()
+                message = "Saved \(url.lastPathComponent)"
+                Outputs.reveal(url)
+            } catch {
+                if permission.handleError(error, targetURL: downloads, retry: { save() }) {
+                    message = ""
+                } else {
+                    message = error.localizedDescription
+                }
             }
         }
     }
@@ -332,6 +341,7 @@ private struct ZipTool: View {
 
 private struct OrganizeTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .organizeDownloads)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
     @State private var moves: [PlannedMove] = []
     @State private var message = ""
@@ -341,7 +351,9 @@ private struct OrganizeTool: View {
             Text(folder.path).font(.system(size: 12)).textSelection(.enabled)
             PrimaryButton(title: "Preview Downloads", enabled: true) { preview() }
             Button("Choose another folder") { choose() }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             ForEach(moves, id: \.name) { move in
                 HStack {
                     Text(move.name).lineLimit(1)

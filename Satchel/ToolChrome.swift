@@ -195,6 +195,7 @@ struct FileJobView<Controls: View>: View {
     @State private var errorText: String?
     @State private var task: Task<Void, Never>?
     @StateObject private var permission: PermissionCoordinator
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
 
     init(
         tool: ToolID,
@@ -270,7 +271,9 @@ struct FileJobView<Controls: View>: View {
                         .buttonStyle(.borderless)
                 }
             }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             if let errorText {
                 Label(errorText, systemImage: "exclamationmark.triangle.fill")
                     .font(.callout)
