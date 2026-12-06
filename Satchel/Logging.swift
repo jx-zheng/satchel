@@ -23,6 +23,39 @@ enum SatchelLog {
     }
 }
 
+enum PhaseTrace {
+    private static let poster = OSSignposter(subsystem: "com.kevinzheng.satchel", category: "stall")
+
+    static func measure<T>(_ name: StaticString, _ work: () throws -> T) rethrows -> T {
+        let started = Date()
+        let state = poster.beginInterval(name)
+        defer { finish(name, state, started) }
+        return try work()
+    }
+
+    static func measure<T>(_ name: StaticString, _ work: () async throws -> T) async rethrows -> T {
+        let started = Date()
+        let state = poster.beginInterval(name)
+        defer { finish(name, state, started) }
+        return try await work()
+    }
+
+    private static func finish(_ name: StaticString, _ state: OSSignpostIntervalState, _ started: Date) {
+        poster.endInterval(name, state)
+        let line = String(format: "PHASE %@ %.3f\n", "\(name)", Date().timeIntervalSince(started) * 1000)
+        fputs(line, stderr)
+        fflush(stderr)
+        guard let path = ProcessInfo.processInfo.environment["SATCHEL_PHASE_LOG"], !path.isEmpty else { return }
+        if let handle = FileHandle(forWritingAtPath: path) {
+            defer { try? handle.close() }
+            handle.seekToEndOfFile()
+            handle.write(Data(line.utf8))
+        } else {
+            try? Data(line.utf8).write(to: URL(fileURLWithPath: path))
+        }
+    }
+}
+
 enum RunLog {
     static func measure<T>(tool: ToolID, inputs: Int, _ work: () async throws -> T) async throws -> T {
         let start = Date()

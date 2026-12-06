@@ -66,13 +66,13 @@ enum OfficeDocs {
 
     @MainActor
     static func excel(url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
-        let table = try SheetTable.parse(url)
+        let table = try PhaseTrace.measure("SheetTable.parse") { try SheetTable.parse(url) }
         progress(0.3)
-        let html = SheetTable.html(table)
+        let html = PhaseTrace.measure("SheetTable.html") { SheetTable.html(table) }
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temp) }
-        let rendered = try await WebProbe.pdf(html: html, in: temp)
+        let rendered = try await PhaseTrace.measure("WebProbe.pdf") { try await WebProbe.pdf(html: html, in: temp) }
         let output = try Outputs.make(nextTo: url, suffix: "-sheet", ext: "pdf")
         try FileManager.default.copyItem(at: rendered, to: output)
         progress(1)

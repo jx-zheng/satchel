@@ -158,14 +158,18 @@ enum SpeechFixture {
 
 enum ScreenGrab {
     static func capture(to folder: URL) async throws -> URL {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await PhaseTrace.measure("SCShareableContent.excludingDesktopWindows") {
+            try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        }
         guard let display = content.displays.first else { throw ToolError(message: "No display.") }
         let filter = SCContentFilter(display: display, excludingWindows: [])
         let config = SCStreamConfiguration()
         config.width = display.width
         config.height = display.height
         config.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let image = try await PhaseTrace.measure("SCScreenshotManager.captureImage") {
+            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        }
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("screenshot-\(Int(Date().timeIntervalSince1970)).png")
         try ImageFiles.write(image, to: url, type: .png, quality: nil)
@@ -304,14 +308,22 @@ private struct TranslateProbeView: View {
 enum WebProbe {
     static func pdf(html: String, in folder: URL) async throws -> URL {
         let model = WebPDFModel()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = model.webView
-        window.orderFrontRegardless()
+        let window = PhaseTrace.measure("NSWindow.init") {
+            NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
+        }
+        PhaseTrace.measure("WKWebView.init") {
+            window.contentView = model.webView
+        }
+        PhaseTrace.measure("NSWindow.orderFrontRegardless") {
+            window.orderFrontRegardless()
+        }
         defer {
             window.contentView = nil
             window.orderOut(nil)
         }
-        model.webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+        PhaseTrace.measure("WKWebView.loadHTMLString") {
+            model.webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+        }
         let start = Date()
         while !model.navigationFinished {
             if Date().timeIntervalSince(start) > 8 {
@@ -319,7 +331,9 @@ enum WebProbe {
             }
             try await Task.sleep(nanoseconds: 100_000_000)
         }
-        let data = try await model.pdf()
+        let data = try await PhaseTrace.measure("WKWebView.createPDF") {
+            try await model.pdf()
+        }
         guard data.count > 100 else { throw ToolError(message: "the web page PDF was empty") }
         let output = folder.appendingPathComponent("page.pdf")
         try data.write(to: output)

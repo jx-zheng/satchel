@@ -435,7 +435,9 @@ final class DisplayRecorder: NSObject, ObservableObject, SCStreamOutput, SCStrea
     func start() async {
         await MainActor.run { self.deniedPermission = nil }
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            let content = try await PhaseTrace.measure("SCShareableContent.excludingDesktopWindows") {
+                try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            }
             guard let display = content.displays.first else { throw ToolError(message: "No display is available.") }
             let filter = SCContentFilter(display: display, excludingWindows: [])
             let config = SCStreamConfiguration()
@@ -464,7 +466,9 @@ final class DisplayRecorder: NSObject, ObservableObject, SCStreamOutput, SCStrea
             sessionStarted = false
             let stream = SCStream(filter: filter, configuration: config, delegate: self)
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-            try await stream.startCapture()
+            try await PhaseTrace.measure("SCStream.startCapture") {
+                try await stream.startCapture()
+            }
             self.stream = stream
             await MainActor.run {
                 self.recording = true
