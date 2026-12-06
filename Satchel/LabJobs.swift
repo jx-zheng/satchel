@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import PDFKit
+import ScreenCaptureKit
 import SwiftUI
 import Translation
 
@@ -157,11 +158,15 @@ enum SpeechFixture {
 
 enum ScreenGrab {
     static func capture(to folder: URL) async throws -> URL {
-        let image = try await Task.detached(priority: .userInitiated) { () throws -> CGImage in
-            guard let image = CGDisplayCreateImage(CGMainDisplayID()) else {
-                throw ToolError(message: "Screen capture was not granted.")
-            }
-            return image
+        let image = try await Task.detached(priority: .userInitiated) { () async throws -> CGImage in
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let display = content.displays.first else { throw ToolError(message: "No display.") }
+            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let config = SCStreamConfiguration()
+            config.width = display.width
+            config.height = display.height
+            config.showsCursor = false
+            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
         }.value
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("screenshot-\(Int(Date().timeIntervalSince1970)).png")
