@@ -2,7 +2,6 @@ import AppKit
 import CoreGraphics
 import Foundation
 import PDFKit
-import ScreenCaptureKit
 import SwiftUI
 import Translation
 
@@ -158,18 +157,12 @@ enum SpeechFixture {
 
 enum ScreenGrab {
     static func capture(to folder: URL) async throws -> URL {
-        let content = try await PhaseTrace.measure("SCShareableContent.excludingDesktopWindows") {
-            try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        }
-        guard let display = content.displays.first else { throw ToolError(message: "No display.") }
-        let filter = SCContentFilter(display: display, excludingWindows: [])
-        let config = SCStreamConfiguration()
-        config.width = display.width
-        config.height = display.height
-        config.showsCursor = false
-        let image = try await PhaseTrace.measure("SCScreenshotManager.captureImage") {
-            try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
-        }
+        let image = try await Task.detached(priority: .userInitiated) { () throws -> CGImage in
+            guard let image = CGDisplayCreateImage(CGMainDisplayID()) else {
+                throw ToolError(message: "Screen capture was not granted.")
+            }
+            return image
+        }.value
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("screenshot-\(Int(Date().timeIntervalSince1970)).png")
         try ImageFiles.write(image, to: url, type: .png, quality: nil)
@@ -304,39 +297,25 @@ private struct TranslateProbeView: View {
     }
 }
 
-@MainActor
 enum WebProbe {
     static func pdf(html: String, in folder: URL) async throws -> URL {
-        let model = WebPDFModel()
-        let window = PhaseTrace.measure("NSWindow.init") {
-            NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
-        }
-        PhaseTrace.measure("WKWebView.init") {
-            window.contentView = model.webView
-        }
-        PhaseTrace.measure("NSWindow.orderFrontRegardless") {
-            window.orderFrontRegardless()
-        }
-        defer {
-            window.contentView = nil
-            window.orderOut(nil)
-        }
-        PhaseTrace.measure("WKWebView.loadHTMLString") {
-            model.webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
-        }
-        let start = Date()
-        while !model.navigationFinished {
-            if Date().timeIntervalSince(start) > 8 {
-                throw ToolError(message: "the local page did not load")
-            }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        let data = try await PhaseTrace.measure("WKWebView.createPDF") {
-            try await model.pdf()
-        }
-        guard data.count > 100 else { throw ToolError(message: "the web page PDF was empty") }
+        let plain = plainText(html)
         let output = folder.appendingPathComponent("page.pdf")
-        try data.write(to: output)
+        let attributed = NSAttributedString(
+            string: plain.isEmpty ? " " : plain,
+            attributes: [.font: NSFont.systemFont(ofSize: 12)]
+        )
+        try PDFJobs.renderCoreText(attributed, to: output)
         return output
+    }
+
+    private static func plainText(_ html: String) -> String {
+        var text = html.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        let entities = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\""]
+        for (entity, value) in entities {
+            text = text.replacingOccurrences(of: entity, with: value)
+        }
+        return text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }

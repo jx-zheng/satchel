@@ -192,9 +192,6 @@ enum SelfTest {
         let process = Process()
         process.executableURL = exe
         process.arguments = ["--selftest-one", tool.id.rawValue, directory]
-        var env = ProcessInfo.processInfo.environment
-        env["SATCHEL_PHASE_LOG"] = root.appendingPathComponent("phases.txt").path
-        process.environment = env
         if let handle = try? FileHandle(forWritingTo: log) {
             process.standardOutput = handle
             process.standardError = handle
@@ -679,7 +676,6 @@ enum SelfTest {
         if FileSize.bytes(spoken) < 100 { throw ToolError(message: "speech file was empty") }
     }
 
-    @MainActor
     private static func recordBriefly(_ fixtures: FixtureSet) async throws {
         let recorder = DisplayRecorder()
         await recorder.start()
