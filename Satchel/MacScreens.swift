@@ -567,6 +567,7 @@ final class KeyboardCover {
     private var panel: NSPanel?
     private var monitor: Any?
     private var escSince: Date?
+    private let doneTarget = CoverDoneTarget()
 
     @discardableResult
     func show() -> Bool {
@@ -575,8 +576,7 @@ final class KeyboardCover {
         panel.level = .screenSaver
         panel.backgroundColor = NSColor.black.withAlphaComponent(0.92)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: CleanOverlay { self.hide() })
-        panel.contentView = host
+        panel.contentView = coverContent(size: screen.frame.size)
         panel.makeKeyAndOrderFront(nil)
         self.panel = panel
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
@@ -593,6 +593,32 @@ final class KeyboardCover {
         return true
     }
 
+    private func coverContent(size: NSSize) -> NSView {
+        let content = NSView(frame: NSRect(origin: .zero, size: size))
+        let title = NSTextField(labelWithString: "Keyboard paused")
+        title.font = .systemFont(ofSize: 36, weight: .bold)
+        title.textColor = .white
+        title.alignment = .center
+        let detail = NSTextField(labelWithString: "Wipe the keys. Hold Escape, or click Done.")
+        detail.font = .systemFont(ofSize: 13)
+        detail.textColor = NSColor.white.withAlphaComponent(0.8)
+        detail.alignment = .center
+        doneTarget.onPress = { [weak self] in self?.hide() }
+        let button = NSButton(title: "Done", target: doneTarget, action: #selector(CoverDoneTarget.press))
+        button.bezelStyle = .rounded
+        let stack = NSStackView(views: [title, detail, button])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 16
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor)
+        ])
+        return content
+    }
+
     func hide() {
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
@@ -601,20 +627,9 @@ final class KeyboardCover {
     }
 }
 
-private struct CleanOverlay: View {
-    var close: () -> Void
-    var body: some View {
-        VStack(spacing: 16) {
-            Text("Keyboard paused")
-                .font(.system(size: 36, weight: .bold))
-                .foregroundStyle(.white)
-            Text("Wipe the keys. Hold Escape, or click Done.")
-                .foregroundStyle(.white.opacity(0.8))
-            Button("Done", action: close)
-                .buttonStyle(.borderedProminent)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
+private final class CoverDoneTarget: NSObject {
+    var onPress: () -> Void = {}
+    @objc func press() { onPress() }
 }
 
 private struct DeadPixelTool: View {
