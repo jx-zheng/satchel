@@ -392,6 +392,7 @@ private struct WordPDFTool: View {
 private struct MarkdownPDFTool: View {
     @EnvironmentObject private var model: AppModel
     @StateObject private var permission = PermissionCoordinator(tool: .markdownToPDF)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var message = ""
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.markdownToPDF)) {
@@ -402,23 +403,15 @@ private struct MarkdownPDFTool: View {
             PrimaryButton(title: "Save PDF", enabled: !model.draft(for: .markdownToPDF).isEmpty) {
                 save()
             }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             Text(message).foregroundStyle(.secondary)
         }
         .onAppear {
             guard DemoSession.enabled, DemoSession.take(.markdownToPDF) else { return }
-            let draft = model.draft(for: .markdownToPDF)
-            guard !draft.isEmpty else { return }
-            Task {
-                do {
-                    let folder = try Outputs.directory(in: .downloadsDirectory, subfolder: "Satchel")
-                    let stub = folder.appendingPathComponent("notes.md")
-                    let output = try await PDFJobs.markdown(draft, nextTo: stub)
-                    message = "Saved \(output.lastPathComponent) in Downloads/Satchel"
-                } catch {
-                    message = error.localizedDescription
-                }
-            }
+            guard !model.draft(for: .markdownToPDF).isEmpty else { return }
+            save()
         }
     }
 
@@ -426,6 +419,10 @@ private struct MarkdownPDFTool: View {
         let draft = model.draft(for: .markdownToPDF)
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         Task {
+            guard await permission.ensure(.downloadsFolder, retry: { save() }) else {
+                message = ""
+                return
+            }
             do {
                 let start = Date()
                 let folder = try Outputs.directory(in: .downloadsDirectory, subfolder: "Satchel")
@@ -448,6 +445,7 @@ private struct MarkdownPDFTool: View {
 private struct WebPDFTool: View {
     @StateObject private var model = WebPDFModel()
     @StateObject private var permission = PermissionCoordinator(tool: .webPageToPDF)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var address = "https://"
     @State private var message = ""
 
@@ -466,7 +464,9 @@ private struct WebPDFTool: View {
                     savePDF()
                 }
             }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             Text("A web address is loaded so it can be printed. A local HTML file never leaves this Mac.")
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
@@ -477,6 +477,10 @@ private struct WebPDFTool: View {
     private func savePDF() {
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         Task {
+            guard await permission.ensure(.downloadsFolder, retry: { savePDF() }) else {
+                message = ""
+                return
+            }
             do {
                 let start = Date()
                 let data = try await model.pdf()

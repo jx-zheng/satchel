@@ -90,6 +90,7 @@ private struct CaseConverterTool: View {
 
 private struct TranscribeTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .transcribe)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var url: URL?
     @State private var format = "txt"
     @State private var text = ""
@@ -110,7 +111,9 @@ private struct TranscribeTool: View {
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
             PrimaryButton(title: running ? "Transcribing…" : "Transcribe", enabled: url != nil && !running) { run() }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             if running { ProgressView(value: progress) }
             if !text.isEmpty {
                 Text(text).font(.system(size: 13, design: .monospaced)).textSelection(.enabled)

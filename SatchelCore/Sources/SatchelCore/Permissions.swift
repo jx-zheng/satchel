@@ -167,6 +167,14 @@ public enum ToolPermissionAudit {
                     requiredBeforeRun: false
                 )
             ]
+        case .colorPicker:
+            return [
+                ToolPermissionRequirement(
+                    kind: .screenRecording,
+                    reason: "Satchel needs Screen Recording permission so the color sampler can read pixels outside this window.",
+                    requiredBeforeRun: true
+                )
+            ]
         case .recordAudio:
             return [
                 ToolPermissionRequirement(

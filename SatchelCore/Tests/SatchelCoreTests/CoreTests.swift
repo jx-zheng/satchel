@@ -463,22 +463,37 @@ final class PermissionGateTests: XCTestCase {
     }
 
     func testToolPermissionAuditCoversAllPermissionedTools() {
-        let permissioned = Set(ToolPermissionAudit.permissionedTools)
-        XCTAssertTrue(permissioned.contains(.recordScreen))
-        XCTAssertTrue(permissioned.contains(.screenshot))
-        XCTAssertTrue(permissioned.contains(.recordAudio))
-        XCTAssertTrue(permissioned.contains(.transcribe))
-        XCTAssertTrue(permissioned.contains(.wifiPassword))
-        XCTAssertTrue(permissioned.contains(.organizeDownloads))
-        XCTAssertTrue(permissioned.contains(.storageExplorer))
-        XCTAssertTrue(permissioned.contains(.uninstallApp))
+        let expected: [ToolID: [PermissionKind]] = [
+            .recordScreen: [.screenRecording],
+            .screenshot: [.screenRecording, .desktopFolder],
+            .colorPicker: [.screenRecording],
+            .recordAudio: [.microphone],
+            .transcribe: [.speechRecognition],
+            .wifiPassword: [.location, .keychain],
+            .organizeDownloads: [.downloadsFolder],
+            .storageExplorer: [.fullDiskAccess],
+            .uninstallApp: [.fullDiskAccess, .appManagement],
+            .fixDamaged: [.appManagement],
+            .ejectDisks: [.removableVolumes],
+            .loginItems: [.fullDiskAccess],
+            .downloadVideo: [.downloadsFolder],
+            .qrCode: [.downloadsFolder],
+            .markdownToPDF: [.downloadsFolder],
+            .webPageToPDF: [.downloadsFolder]
+        ]
+        XCTAssertEqual(Set(ToolPermissionAudit.permissionedTools), Set(expected.keys))
         for id in ToolID.allCases {
             let reqs = ToolPermissionAudit.requirements(for: id)
+            XCTAssertEqual(reqs.map(\.kind), expected[id] ?? [], id.rawValue)
             XCTAssertEqual(ToolPermissionAudit.toolNeedsPermission(id), !reqs.isEmpty)
             for req in reqs {
                 XCTAssertFalse(req.reason.isEmpty)
+                XCTAssertFalse(req.reason.contains("\n"))
                 XCTAssertFalse(ToolPermissionAudit.reason(for: id, kind: req.kind).isEmpty)
+                XCTAssertNotNil(URL(string: req.kind.settingsURLString))
             }
         }
+        XCTAssertEqual(ToolID.allCases.count, 102)
+        XCTAssertEqual(expected.count, 16)
     }
 }

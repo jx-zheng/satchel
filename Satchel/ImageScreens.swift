@@ -311,6 +311,8 @@ private struct AnnotateTool: View {
 }
 
 private struct ColorPickerTool: View {
+    @StateObject private var permission = PermissionCoordinator(tool: .colorPicker)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var color = NSColor.systemBlue
     @State private var hex = ""
     var body: some View {
@@ -318,14 +320,10 @@ private struct ColorPickerTool: View {
             Text("Sample any pixel on the screen. The value stays on this Mac.")
                 .foregroundStyle(.secondary)
             PrimaryButton(title: "Pick a color", enabled: true) {
-                NSColorSampler().show { picked in
-                    guard let picked else { return }
-                    color = picked
-                    hex = hexString(picked)
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(hex, forType: .string)
-                    SatchelLog.toolRun(id: ToolID.colorPicker.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
-                }
+                Task { await pick() }
+            }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
             }
             if !hex.isEmpty {
                 HStack {
@@ -337,6 +335,18 @@ private struct ColorPickerTool: View {
         }
     }
 
+    private func pick() async {
+        guard await permission.ensure(.screenRecording, retry: { Task { await pick() } }) else { return }
+        NSColorSampler().show { picked in
+            guard let picked else { return }
+            color = picked
+            hex = hexString(picked)
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(hex, forType: .string)
+            SatchelLog.toolRun(id: ToolID.colorPicker.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
+        }
+    }
+
     private func hexString(_ color: NSColor) -> String {
         let rgb = color.usingColorSpace(.sRGB) ?? color
         return String(format: "#%02X%02X%02X", Int(rgb.redComponent * 255), Int(rgb.greenComponent * 255), Int(rgb.blueComponent * 255))
@@ -345,6 +355,7 @@ private struct ColorPickerTool: View {
 
 private struct ScreenshotTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .screenshot)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var message = ""
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.screenshot)) {
@@ -353,7 +364,9 @@ private struct ScreenshotTool: View {
             PrimaryButton(title: "Capture display", enabled: true) {
                 Task { await capture() }
             }
-            PermissionBannerSlot(coordinator: permission)
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             Text(message)
         }
     }
