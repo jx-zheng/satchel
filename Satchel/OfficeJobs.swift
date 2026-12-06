@@ -50,7 +50,6 @@ enum OfficeDocs {
         return output
     }
 
-    @MainActor
     static func powerpoint(url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
         let slides = try SlideText.slides(in: url)
         var images: [CGImage] = []
@@ -64,17 +63,14 @@ enum OfficeDocs {
         return output
     }
 
-    @MainActor
     static func excel(url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
-        let table = try PhaseTrace.measure("SheetTable.parse") { try SheetTable.parse(url) }
+        let table = try SheetTable.parse(url)
         progress(0.3)
-        let html = PhaseTrace.measure("SheetTable.html") { SheetTable.html(table) }
-        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: temp) }
-        let rendered = try await PhaseTrace.measure("WebProbe.pdf") { try await WebProbe.pdf(html: html, in: temp) }
+        let lines = table.map { $0.joined(separator: "\t") }.joined(separator: "\n")
+        let text = lines + "\n\n" + excelNote
         let output = try Outputs.make(nextTo: url, suffix: "-sheet", ext: "pdf")
-        try FileManager.default.copyItem(at: rendered, to: output)
+        let attributed = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        try PDFJobs.renderCoreText(attributed, to: output)
         progress(1)
         return output
     }
