@@ -192,6 +192,9 @@ enum SelfTest {
         let process = Process()
         process.executableURL = exe
         process.arguments = ["--selftest-one", tool.id.rawValue, directory]
+        var env = ProcessInfo.processInfo.environment
+        env["SATCHEL_PHASE_LOG"] = root.appendingPathComponent("phases.txt").path
+        process.environment = env
         if let handle = try? FileHandle(forWritingTo: log) {
             process.standardOutput = handle
             process.standardError = handle
