@@ -104,6 +104,10 @@ enum SelfTest {
             try? line.write(to: root.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
             return 1
         }
+        if tool.id == .excelToPDF || tool.id == .markdownToPDF || tool.id == .webPageToPDF {
+            await Task.yield()
+            await WebPDFSession.shared.prewarm()
+        }
         let watch = StallWatch()
         watch.start()
         let started = Date()

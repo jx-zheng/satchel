@@ -593,6 +593,37 @@ final class KeyboardCover {
         return true
     }
 
+    func writeSnapshot(to url: URL, size: NSSize) throws {
+        let view = coverContent(size: size)
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.92).cgColor
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isOpaque = true
+        window.backgroundColor = NSColor.black.withAlphaComponent(0.92)
+        window.contentView = view
+        window.orderFrontRegardless()
+        view.layoutSubtreeIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            window.close()
+            throw ToolError(message: "No bitmap for the keyboard cover.")
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            window.close()
+            throw ToolError(message: "Could not encode the keyboard cover.")
+        }
+        try png.write(to: url)
+        window.close()
+    }
+
     private func coverContent(size: NSSize) -> NSView {
         let content = NSView(frame: NSRect(origin: .zero, size: size))
         let title = NSTextField(labelWithString: "Keyboard paused")

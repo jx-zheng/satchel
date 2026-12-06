@@ -4,6 +4,7 @@ import Foundation
 import PDFKit
 import ScreenCaptureKit
 import SwiftUI
+import WebKit
 import Translation
 
 struct SkipSignal: Error {
@@ -302,25 +303,90 @@ private struct TranslateProbeView: View {
     }
 }
 
-enum WebProbe {
-    static func pdf(html: String, in folder: URL) async throws -> URL {
-        let plain = plainText(html)
-        let output = folder.appendingPathComponent("page.pdf")
-        let attributed = NSAttributedString(
-            string: plain.isEmpty ? " " : plain,
-            attributes: [.font: NSFont.systemFont(ofSize: 12)]
-        )
-        try PDFJobs.renderCoreText(attributed, to: output)
-        return output
+@MainActor
+final class WebPDFSession: NSObject, WKNavigationDelegate {
+    static let shared = WebPDFSession()
+    private var webView: WKWebView?
+    private var window: NSWindow?
+    private var navigationWait: CheckedContinuation<Void, Error>?
+    private var loadGeneration = 0
+    private var warmed = false
+
+    func prewarm() async {
+        guard !warmed else { return }
+        _ = ensureView()
+        do {
+            try await load("<html><head><meta charset=\"utf-8\"></head><body></body></html>")
+            warmed = true
+        } catch {
+            warmed = webView != nil
+        }
     }
 
-    private static func plainText(_ html: String) -> String {
-        var text = html.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
-        let entities = ["&nbsp;": " ", "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": "\""]
-        for (entity, value) in entities {
-            text = text.replacingOccurrences(of: entity, with: value)
+    func render(html: String) async throws -> Data {
+        _ = ensureView()
+        try await load(html)
+        return try await pdfData()
+    }
+
+    private func ensureView() -> WKWebView {
+        if let webView { return webView }
+        let configuration = WKWebViewConfiguration()
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 1200), configuration: configuration)
+        view.navigationDelegate = self
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = view
+        window.orderFrontRegardless()
+        self.window = window
+        self.webView = view
+        return view
+    }
+
+    private func load(_ html: String) async throws {
+        loadGeneration += 1
+        let generation = loadGeneration
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            navigationWait = continuation
+            webView?.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard generation == self.loadGeneration, let wait = self.navigationWait else { return }
+                self.navigationWait = nil
+                wait.resume(throwing: ToolError(message: "the local page did not load"))
+            }
         }
-        return text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let wait = navigationWait else { return }
+        navigationWait = nil
+        wait.resume(returning: ())
+    }
+
+    private func pdfData() async throws -> Data {
+        guard let webView else { throw ToolError(message: "the local page did not load") }
+        return try await withCheckedThrowingContinuation { continuation in
+            webView.createPDF(configuration: WKPDFConfiguration()) { result in
+                continuation.resume(with: result)
+            }
+        }
+    }
+}
+
+enum WebProbe {
+    static func pdf(html: String, in folder: URL) async throws -> URL {
+        let data = try await WebPDFSession.shared.render(html: html)
+        guard data.count > 100 else { throw ToolError(message: "the web page PDF was empty") }
+        let output = folder.appendingPathComponent("page.pdf")
+        if FileManager.default.fileExists(atPath: output.path) {
+            try FileManager.default.removeItem(at: output)
+        }
+        try data.write(to: output)
+        return output
     }
 }

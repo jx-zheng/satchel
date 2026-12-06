@@ -64,14 +64,21 @@ enum OfficeDocs {
     }
 
     static func excel(url: URL, progress: @escaping (Double) -> Void) async throws -> URL {
-        let table = try SheetTable.parse(url)
-        progress(0.3)
-        let lines = table.map { $0.joined(separator: "\t") }.joined(separator: "\n")
-        let text = lines + "\n\n" + excelNote
+        let table = try await Task.detached(priority: .userInitiated) {
+            try SheetTable.parse(url)
+        }.value
+        await MainActor.run { progress(0.3) }
+        let html = SheetTable.html(table)
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let rendered = try await WebProbe.pdf(html: html, in: temp)
         let output = try Outputs.make(nextTo: url, suffix: "-sheet", ext: "pdf")
-        let attributed = NSAttributedString(string: text, attributes: [.font: NSFont.systemFont(ofSize: 12)])
-        try PDFJobs.renderCoreText(attributed, to: output)
-        progress(1)
+        if FileManager.default.fileExists(atPath: output.path) {
+            try FileManager.default.removeItem(at: output)
+        }
+        try FileManager.default.copyItem(at: rendered, to: output)
+        await MainActor.run { progress(1) }
         return output
     }
 

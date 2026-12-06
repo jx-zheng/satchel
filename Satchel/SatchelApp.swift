@@ -50,6 +50,37 @@ enum SatchelMain {
                 exit(ok ? 0 : 1)
             }
             dispatchMain()
+        } else if CommandLine.arguments.contains("--pdf-samples"), let directory = CommandLine.arguments.last {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            Task { @MainActor in
+                do {
+                    try await PDFSamples.write(to: URL(fileURLWithPath: directory, isDirectory: true))
+                    exit(0)
+                } catch {
+                    fputs("pdf-samples failed: \(error)\n", stderr)
+                    exit(1)
+                }
+            }
+            app.run()
+        } else if CommandLine.arguments.contains("--pdf-equiv") {
+            let args = CommandLine.arguments
+            guard let index = args.firstIndex(of: "--pdf-equiv"), index + 3 < args.count else { exit(2) }
+            let baseline = URL(fileURLWithPath: args[index + 1], isDirectory: true)
+            let current = URL(fileURLWithPath: args[index + 2], isDirectory: true)
+            let report = URL(fileURLWithPath: args[index + 3], isDirectory: true)
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            Task { @MainActor in
+                do {
+                    try PDFSamples.compare(baseline: baseline, current: current, reportDirectory: report)
+                    exit(0)
+                } catch {
+                    fputs("pdf-equiv failed: \(error)\n", stderr)
+                    exit(1)
+                }
+            }
+            app.run()
         } else if CommandLine.arguments.contains("--permission-gate") {
             Task { @MainActor in
                 do {
@@ -94,6 +125,10 @@ struct SatchelApp: App {
             } else {
                 RootView()
                     .environmentObject(model)
+                    .task {
+                        try? await Task.sleep(nanoseconds: 800_000_000)
+                        await WebPDFSession.shared.prewarm()
+                    }
                     .onOpenURL { url in
                         model.incomingFiles = [url]
                     }

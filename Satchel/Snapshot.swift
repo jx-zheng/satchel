@@ -125,6 +125,30 @@ enum Snapshotter {
                     exit(1)
                 }
             }
+            let coverSize = NSSize(width: 800, height: 500)
+            let appKitURL = folder.appendingPathComponent("keyboard-cover-appkit-\(schemeName).png")
+            let swiftURL = folder.appendingPathComponent("keyboard-cover-swiftui-\(schemeName).png")
+            do {
+                try KeyboardCover.shared.writeSnapshot(to: appKitURL, size: coverSize)
+                let reference = ZStack {
+                    Color.black.opacity(0.92)
+                    VStack(spacing: 16) {
+                        Text("Keyboard paused")
+                            .font(.system(size: 36, weight: .bold))
+                            .foregroundStyle(.white)
+                        Text("Wipe the keys. Hold Escape, or click Done.")
+                            .foregroundStyle(.white.opacity(0.8))
+                        Button("Done") {}
+                            .buttonStyle(.borderedProminent)
+                            .tint(Palette.accent)
+                    }
+                }
+                .frame(width: coverSize.width, height: coverSize.height)
+                try render(reference, appearance: appearance, to: swiftURL, size: coverSize, settle: 0.08)
+            } catch {
+                fputs("Keyboard cover snapshot failed: \(error)\n", stderr)
+                exit(1)
+            }
             model.openTool = nil
         }
         exit(0)
@@ -150,11 +174,16 @@ enum Snapshotter {
 
     @MainActor
     private static func render<V: View>(_ view: V, appearance: NSAppearance.Name, to url: URL, settle: Double = 0.12) throws {
+        try render(view, appearance: appearance, to: url, size: NSSize(width: 1440, height: 900), settle: settle)
+    }
+
+    @MainActor
+    private static func render<V: View>(_ view: V, appearance: NSAppearance.Name, to url: URL, size: NSSize, settle: Double) throws {
         let host = NSHostingView(rootView: view)
-        host.frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        host.frame = NSRect(origin: .zero, size: size)
         host.appearance = NSAppearance(named: appearance)
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900),
+            contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
@@ -178,7 +207,7 @@ enum Snapshotter {
             return
         }
         let renderer = ImageRenderer(content: view)
-        renderer.proposedSize = ProposedViewSize(width: 1440, height: 900)
+        renderer.proposedSize = ProposedViewSize(width: size.width, height: size.height)
         renderer.scale = 1
         renderer.isOpaque = true
         guard let image = renderer.nsImage,
