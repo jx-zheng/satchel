@@ -335,13 +335,21 @@ final class WebPDFSession: NSObject, WKNavigationDelegate {
         let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 1200), configuration: configuration)
         view.navigationDelegate = self
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 700),
+            contentRect: NSRect(x: -10000, y: -10000, width: 900, height: 700),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
+        window.isExcludedFromWindowsMenu = true
+        window.ignoresMouseEvents = true
+        window.alphaValue = 0
+        window.collectionBehavior = [.ignoresCycle, .transient, .stationary]
         window.contentView = view
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        // Ordered in so WKWebView can paint, but off-screen and fully transparent.
         window.orderFrontRegardless()
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
         self.window = window
         self.webView = view
         return view
