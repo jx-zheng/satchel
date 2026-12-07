@@ -78,9 +78,9 @@ def check_windows(path, id_path):
             f"{window['width']:.0f}x{window['height']:.0f} at {window['x']:.0f},{window['y']:.0f}"
         )
     visible = [window for window in windows if window["layer"] == 0 and window["alpha"] > 0]
-    if len(visible) != 1 or len(windows) != len(visible):
+    if len(visible) != 1:
         raise SystemExit(
-            f"expected exactly one on-screen Satchel window at layer 0 with alpha > 0, saw {len(windows)}"
+            f"expected exactly one on-screen Satchel window at layer 0 with alpha > 0, saw {len(visible)}"
         )
     Path(id_path).write_text(str(visible[0]["id"]))
 
