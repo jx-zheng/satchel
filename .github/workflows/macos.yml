@@ -64,6 +64,56 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
           CODE_SIGNING_REQUIRED=NO
           build
+      - name: Launch for real
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -n "$APP"
+          codesign --force --deep --sign - "$APP" || true
+          swiftc ci/list_satchel_windows.swift -o "$RUNNER_TEMP/list-satchel-windows"
+          mkdir -p "$RUNNER_TEMP/launch"
+          rm -rf "$HOME/Library/Saved Application State/com.kevinzheng.satchel.savedState"
+          defaults delete com.kevinzheng.satchel >/dev/null 2>&1 || true
+          quit_satchel() {
+            osascript -e 'tell application "Satchel" to quit' >/dev/null 2>&1 || true
+            for _ in $(seq 1 20); do
+              pgrep -x Satchel >/dev/null || return 0
+              sleep 0.5
+            done
+            killall Satchel >/dev/null 2>&1 || true
+            for _ in $(seq 1 10); do
+              pgrep -x Satchel >/dev/null || return 0
+              sleep 0.5
+            done
+            return 1
+          }
+          check_one() {
+            local name="$1"
+            open "$APP"
+            sleep 5
+            "$RUNNER_TEMP/list-satchel-windows" > "$RUNNER_TEMP/launch/${name}.json"
+            python3 ci/check_launch.py windows "$RUNNER_TEMP/launch/${name}.json" "$RUNNER_TEMP/launch/${name}.id"
+            local wid
+            wid="$(cat "$RUNNER_TEMP/launch/${name}.id")"
+            screencapture -l "$wid" -o "$RUNNER_TEMP/launch/${name}.png"
+            python3 ci/check_launch.py pixels "$RUNNER_TEMP/launch/${name}.png"
+            quit_satchel
+          }
+          check_one launch-1
+          mkdir -p "$RUNNER_TEMP/launch-pdf"
+          "$APP/Contents/MacOS/Satchel" --pdf-samples "$RUNNER_TEMP/launch-pdf"
+          test -s "$RUNNER_TEMP/launch-pdf/excel.pdf"
+          test -s "$RUNNER_TEMP/launch-pdf/markdown.pdf"
+          test -s "$RUNNER_TEMP/launch-pdf/webpage.pdf"
+          check_one launch-2
+      - name: Upload launch screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: satchel-launch
+          path: ${{ runner.temp }}/launch
+          if-no-files-found: error
       - name: Record demo
         timeout-minutes: 20
         run: |
