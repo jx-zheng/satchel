@@ -273,13 +273,49 @@ enum QRShotter {
                 }
                 fputs("wifi shot \(url.lastPathComponent)\n", stderr)
             }
+            let keyboard = folder.appendingPathComponent("clean-keyboard-active-\(schemeName).png")
+            do {
+                try KeyboardCover.shared.writeSnapshot(to: keyboard, size: NSSize(width: 800, height: 500), appearance: appearance)
+            } catch {
+                fputs("Keyboard shot failed: \(error)\n", stderr)
+                exit(1)
+            }
+            let presentation = folder.appendingPathComponent("presentation-on-\(schemeName).png")
+            let presentationView = PresentationPreview(on: true)
+                .environmentObject(AppModel(persists: false))
+                .environment(\.colorScheme, scheme)
+                .frame(width: 980, height: 820)
+                .background(Color(nsColor: .windowBackgroundColor))
+            do {
+                try render(presentationView, appearance: appearance, to: presentation, waitForQRFrames: false)
+            } catch {
+                fputs("Presentation shot failed: \(error)\n", stderr)
+                exit(1)
+            }
+            let ytdlpStates: [(String, YTDLPSectionState)] = [
+                ("missing", .notInstalled),
+                ("installed", .installed(version: "2025.10.14", path: "~/Library/Application Support/Satchel/bin/yt-dlp")),
+                ("system", .systemDetected(path: "/opt/homebrew/bin/yt-dlp"))
+            ]
+            for (name, status) in ytdlpStates {
+                let url = folder.appendingPathComponent("ytdlp-\(name)-\(schemeName).png")
+                let view = YTDLPSection(state: status)
+                    .padding(28)
+                    .frame(width: 720, alignment: .leading)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                do {
+                    try render(view, appearance: appearance, to: url, waitForQRFrames: false, size: NSSize(width: 720, height: 420))
+                } catch {
+                    fputs("yt-dlp shot failed: \(error)\n", stderr)
+                    exit(1)
+                }
+            }
         }
         exit(0)
     }
 
     @MainActor
-    private static func render<V: View>(_ view: V, appearance: NSAppearance.Name, to url: URL, waitForQRFrames: Bool) throws {
-        let size = NSSize(width: 980, height: 820)
+    private static func render<V: View>(_ view: V, appearance: NSAppearance.Name, to url: URL, waitForQRFrames: Bool, size: NSSize = NSSize(width: 980, height: 820)) throws {
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(origin: .zero, size: size)
         host.appearance = NSAppearance(named: appearance)

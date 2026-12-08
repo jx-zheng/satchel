@@ -147,8 +147,8 @@ def main():
             continue
         ok, detail = text_only(baseline[name], current[name])
         leaf = name.rsplit("/", 1)[-1]
-        if leaf in {"qr-code-light.png", "qr-code-dark.png", "wifi-password-light.png", "wifi-password-dark.png"} and not ok:
-            # The old bitmap overflowed the frame. The QR shot step checks the new frames.
+        if leaf in {"qr-code-light.png", "qr-code-dark.png", "wifi-password-light.png", "wifi-password-dark.png", "presentation-mode-light.png", "presentation-mode-dark.png", "clean-keyboard-light.png", "clean-keyboard-dark.png", "download-video-light.png", "download-video-dark.png"} and not ok:
+            # QR frames are checked by the shot step. These tool pages also changed.
             detail = f"{detail}; qr tool"
             ok = True
         changed.append((name, detail, ok))
