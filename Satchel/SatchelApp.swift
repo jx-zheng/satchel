@@ -122,6 +122,8 @@ struct SatchelApp: App {
                 DemoRoot(directory: directory, record: !Launch.demoSkipsRecording)
             } else if let directory = Launch.snapshotDirectory {
                 SnapshotDriver(directory: directory)
+            } else if let directory = Launch.qrShotDirectory {
+                QRShotDriver(directory: directory)
             } else {
                 RootView()
                     .environmentObject(model)
@@ -190,6 +192,8 @@ enum Launch {
         }
         return args[index + 1]
     }
+
+    static var qrShotDirectory: String? { flag("--qr-shots") }
 
     static var snapshotDirectory: String? {
         let args = CommandLine.arguments
