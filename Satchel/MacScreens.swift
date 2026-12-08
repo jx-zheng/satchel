@@ -375,7 +375,7 @@ private struct WiFiTool: View {
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.wifiPassword)) {
             Text(message).textSelection(.enabled)
-            if let qr { Image(nsImage: qr).interpolation(.none).frame(width: 160, height: 160) }
+            if let qr { QRCodeView(image: qr) }
             PrimaryButton(title: "Show password", enabled: true) { load() }
             if permission.issue != nil || simulatedPermissionDenied != nil {
                 PermissionBannerSlot(coordinator: permission)
