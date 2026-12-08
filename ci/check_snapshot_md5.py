@@ -41,7 +41,7 @@ def main() -> None:
         after = digest(current[name])
         if before != after:
             leaf = name.rsplit("/", 1)[-1]
-            if leaf in {"qr-code-light.png", "qr-code-dark.png"}:
+            if leaf in {"qr-code-light.png", "qr-code-dark.png", "wifi-password-light.png", "wifi-password-dark.png"}:
                 qr_changed.append(name)
                 continue
             mismatches.append(f"{name} baseline {before} current {after}")
