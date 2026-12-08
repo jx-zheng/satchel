@@ -715,7 +715,7 @@ final class KeyboardCover {
         }
         if type == .flagsChanged { return .flagsChanged }
         if type.rawValue == 14, let ns = NSEvent(cgEvent: event), ns.type == .systemDefined {
-            return .systemDefined(subtype: Int(ns.subtype), data1: Int64(ns.data1))
+            return .systemDefined(subtype: Int(ns.subtype.rawValue), data1: Int64(ns.data1))
         }
         return .other
     }
