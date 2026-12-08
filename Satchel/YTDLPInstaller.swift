@@ -60,17 +60,18 @@ enum YTDLPInstaller {
         let expected = YTDLPSums.sha256(file: "yt-dlp_macos", listing: text)
         let actual = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         let destination = bundledURL()
+        let folder = destination.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let incoming = folder.appendingPathComponent("yt-dlp.download")
+        try data.write(to: incoming)
         if YTDLPSums.decide(expected: expected, actual: actual) == .rejectAndDelete {
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try? FileManager.default.removeItem(at: destination)
-            }
+            try? FileManager.default.removeItem(at: incoming)
             throw ToolError(message: "The yt-dlp download did not match SHA2-256SUMS. It was deleted.")
         }
-        try FileManager.default.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
         if FileManager.default.fileExists(atPath: destination.path) {
             try FileManager.default.removeItem(at: destination)
         }
-        try data.write(to: destination)
+        try FileManager.default.moveItem(at: incoming, to: destination)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destination.path)
         _ = Commands.run("/usr/bin/xattr", ["-d", "com.apple.quarantine", destination.path])
         guard let version = version(of: destination.path) else {
