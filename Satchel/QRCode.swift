@@ -162,6 +162,7 @@ struct QRShotDriver: View {
 enum QRShotter {
     @MainActor
     static func writeAll(directory: String) async {
+        CrashTrace.install()
         let folder = URL(fileURLWithPath: directory, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -345,6 +346,7 @@ enum QRShotter {
 
     @MainActor
     private static func render<V: View>(_ view: V, appearance: NSAppearance.Name, to url: URL, waitForQRFrames: Bool, size: NSSize = NSSize(width: 980, height: 820)) async throws {
+        fputs("render \(url.lastPathComponent)\n", stderr)
         let named = NSAppearance(named: appearance)
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(origin: .zero, size: size)
@@ -404,11 +406,15 @@ enum QRShotter {
         release(window, host)
     }
 
+    /// The shot windows stay alive until the process exits. Tearing a hosting view down while
+    /// SwiftUI still has updates queued for it is the crash class this avoids.
+    private static var retained: [AnyObject] = []
+
     private static func release(_ window: NSWindow, _ host: NSView) {
         QRFrames.onReady = nil
-        window.contentView = nil
-        host.removeFromSuperview()
         window.orderOut(nil)
+        retained.append(window)
+        retained.append(host)
     }
 }
 
@@ -451,6 +457,34 @@ private final class FrameGate: @unchecked Sendable {
         guard let continuation else { return }
         DispatchQueue.main.async {
             continuation.resume(with: result)
+        }
+    }
+}
+
+/// Prints the stack to stderr when a QR shot run crashes, so CI logs show where.
+/// Only `--qr-shots` installs it.
+private var crashFrames = [UnsafeMutableRawPointer?](repeating: nil, count: 128)
+
+private let crashHandler: @convention(c) (Int32) -> Void = { signalNumber in
+    let banner: StaticString = "\nSATCHEL CRASH STACK\n"
+    _ = write(2, banner.utf8Start, banner.utf8CodeUnitCount)
+    let count = backtrace(&crashFrames, 128)
+    backtrace_symbols_fd(&crashFrames, count, 2)
+    signal(signalNumber, SIG_DFL)
+    raise(signalNumber)
+}
+
+enum CrashTrace {
+    static func install() {
+        let size = 128 * 1024
+        var altStack = stack_t(ss_sp: malloc(size), ss_size: size, ss_flags: 0)
+        sigaltstack(&altStack, nil)
+        var action = sigaction()
+        action.__sigaction_u.__sa_handler = crashHandler
+        action.sa_flags = SA_ONSTACK
+        sigemptyset(&action.sa_mask)
+        for number in [SIGSEGV, SIGBUS, SIGILL, SIGTRAP, SIGABRT] {
+            sigaction(number, &action, nil)
         }
     }
 }
