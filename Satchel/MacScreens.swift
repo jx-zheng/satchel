@@ -1,4 +1,6 @@
 import AppKit
+import ApplicationServices
+import CoreGraphics
 import CoreImage
 import CoreWLAN
 import IOKit
@@ -536,32 +538,48 @@ private struct UninstallTool: View {
     }
 }
 
+struct PresentationPreview: View {
+    var on: Bool
+    var body: some View {
+        ToolPage(tool: ToolRegistry.definition(.presentationMode)) {
+            Toggle("Presentation mode", isOn: .constant(on))
+            Text(on ? PresentationController.onMessage : PresentationController.offMessage)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct PresentationTool: View {
     @State private var on = false
-    @State private var message = "Hides desktop icons, hides the Dock, and keeps the Mac awake until you turn it off."
+    @State private var message = PresentationController.offMessage
     @StateObject private var keeper = AwakeKeeper()
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.presentationMode)) {
             Toggle("Presentation mode", isOn: $on)
                 .onChange(of: on) { _, value in apply(value) }
-            Text(message).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(message).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .onDisappear { if on { apply(false) } }
     }
 
     private func apply(_ enabled: Bool) {
-        _ = Commands.run("/usr/bin/defaults", ["write", "com.apple.finder", "CreateDesktop", "-bool", enabled ? "false" : "true"])
-        _ = Commands.run("/usr/bin/defaults", ["write", "com.apple.dock", "autohide", "-bool", enabled ? "true" : "false"])
-        _ = Commands.run("/usr/bin/killall", ["Finder"])
-        _ = Commands.run("/usr/bin/killall", ["Dock"])
-        if enabled { keeper.start(minutes: nil) } else { keeper.stop() }
-        message = enabled ? "Desktop icons and the Dock are hidden. Turn this off to put them back." : "Restored."
+        if enabled {
+            PresentationController.turnOn()
+            keeper.start(minutes: nil)
+            message = PresentationController.onMessage
+        } else {
+            PresentationController.turnOff()
+            keeper.stop()
+            message = PresentationController.offMessage
+        }
         SatchelLog.toolRun(id: ToolID.presentationMode.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
     }
 }
 
 private struct CleanKeyboardTool: View {
-    @State private var message = "The overlay swallows keys in Satchel. Hold Escape to leave, or use the button."
+    @State private var message = "The cover pauses keys that reach Satchel. Brightness, volume, and media keys pause when Accessibility is allowed. The power button, Touch ID, and the Globe key on some keyboards still work. Hold Escape, click Done, or wait 3 minutes."
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.cleanKeyboard)) {
             Text(message)
@@ -573,16 +591,28 @@ private struct CleanKeyboardTool: View {
     }
 }
 
+private func keyboardCoverTap(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    guard let refcon else { return Unmanaged.passUnretained(event) }
+    let cover = Unmanaged<KeyboardCover>.fromOpaque(refcon).takeUnretainedValue()
+    return cover.handleTap(type: type, event: event)
+}
+
 final class KeyboardCover {
     static let shared = KeyboardCover()
+    static let hint = "Wipe the keys. Hold Escape, click Done, or wait 3 minutes."
     private var panel: NSPanel?
     private var monitor: Any?
-    private var escSince: Date?
+    private var exit = CoverExit(activeSince: Date())
+    private var timeout: DispatchWorkItem?
+    private var tap: CFMachPort?
+    private var tapSource: CFRunLoopSource?
     private let doneTarget = CoverDoneTarget()
 
     @discardableResult
     func show() -> Bool {
         guard let screen = NSScreen.main else { return false }
+        hide()
+        exit = CoverExit(activeSince: Date())
         let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         panel.level = .screenSaver
         panel.backgroundColor = NSColor.black.withAlphaComponent(0.92)
@@ -591,18 +621,79 @@ final class KeyboardCover {
         panel.contentView = coverContent(size: screen.frame.size, appearance: NSApp.effectiveAppearance)
         panel.makeKeyAndOrderFront(nil)
         self.panel = panel
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
-            if event.keyCode == 53 {
-                if event.type == .keyDown {
-                    if self.escSince == nil { self.escSince = Date() }
-                    if let since = self.escSince, Date().timeIntervalSince(since) > 1.1 { self.hide() }
-                } else {
-                    self.escSince = nil
-                }
+        installTap()
+        if tap == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
+                self.handleLocal(event)
             }
+        }
+        let work = DispatchWorkItem { [weak self] in self?.hide() }
+        timeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + CoverExit.timeout, execute: work)
+        return true
+    }
+
+    func systemKeysPaused() -> Bool { tap != nil }
+
+    private func installTap() {
+        func bit(_ raw: UInt32) -> CGEventMask { CGEventMask(1) << CGEventMask(raw) }
+        let mask = bit(CGEventType.keyDown.rawValue)
+            | bit(CGEventType.keyUp.rawValue)
+            | bit(CGEventType.flagsChanged.rawValue)
+            | bit(14)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        guard let port = CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: keyboardCoverTap,
+            userInfo: refcon
+        ) else { return }
+        tap = port
+        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+        tapSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: port, enable: true)
+    }
+
+    private func handleLocal(_ event: NSEvent) -> NSEvent? {
+        let kind: CoverEvent
+        switch event.type {
+        case .keyDown: kind = .keyDown(Int(event.keyCode))
+        case .keyUp: kind = .keyUp(Int(event.keyCode))
+        case .flagsChanged: kind = .flagsChanged
+        default: kind = .other
+        }
+        let decision = exit.decide(kind, now: Date())
+        if decision == .leave { hide() }
+        return decision == .pass ? event : nil
+    }
+
+    fileprivate func handleTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return Unmanaged.passUnretained(event)
+        }
+        let kind = coverEvent(type: type, event: event)
+        let decision = exit.decide(kind, now: Date())
+        if decision == .leave {
+            DispatchQueue.main.async { [weak self] in self?.hide() }
             return nil
         }
-        return true
+        return decision == .block ? nil : Unmanaged.passUnretained(event)
+    }
+
+    private func coverEvent(type: CGEventType, event: CGEvent) -> CoverEvent {
+        if type == .keyDown || type == .keyUp {
+            let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+            return type == .keyDown ? .keyDown(code) : .keyUp(code)
+        }
+        if type == .flagsChanged { return .flagsChanged }
+        if type.rawValue == 14, let ns = NSEvent(cgEvent: event), ns.type == .systemDefined {
+            return .systemDefined(subtype: Int(ns.subtype), data1: Int64(ns.data1))
+        }
+        return .other
     }
 
     func writeSnapshot(to url: URL, size: NSSize, appearance: NSAppearance.Name) throws {
@@ -651,7 +742,7 @@ final class KeyboardCover {
         title.textColor = .white
         title.alignment = .center
         title.appearance = appearance
-        let detail = NSTextField(labelWithString: "Wipe the keys. Hold Escape, or click Done.")
+        let detail = NSTextField(labelWithString: KeyboardCover.hint)
         detail.font = .systemFont(ofSize: 13)
         detail.textColor = NSColor.white.withAlphaComponent(0.8)
         detail.alignment = .center
@@ -675,8 +766,16 @@ final class KeyboardCover {
     }
 
     func hide() {
+        timeout?.cancel()
+        timeout = nil
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        if let source = tapSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        tapSource = nil
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        tap = nil
         panel?.orderOut(nil)
         panel = nil
     }
