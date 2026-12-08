@@ -23,15 +23,23 @@ struct FileToolScreen: View {
 final class QRPreviewStore: ObservableObject {
     @Published var text: String
     @Published private(set) var payload: QRPayload?
+    @Published private(set) var picture: QRPicture?
     let model: QRPreviewModel
+    private let screenScale: CGFloat
 
-    init(text: String = "https://") {
+    init(text: String = "https://", screenScale: CGFloat? = nil) {
         let model = QRPreviewModel(text: text)
         self.model = model
         self.text = model.text
         self.payload = model.payload
+        self.screenScale = screenScale ?? NSScreen.main?.backingScaleFactor ?? 2
+        self.picture = model.payload.flatMap { QRCodeImage.picture(text: $0.text, maxPoints: CGFloat(QRLayout.previewMax), screenScale: self.screenScale) }
         model.onPublish = { [weak self] value in
-            self?.payload = value
+            guard let self else { return }
+            self.payload = value
+            self.picture = value.flatMap {
+                QRCodeImage.picture(text: $0.text, maxPoints: CGFloat(QRLayout.previewMax), screenScale: self.screenScale)
+            }
         }
     }
 
@@ -52,24 +60,25 @@ struct QRTool: View {
     }
 
     var body: some View {
-        let image = preview.payload.flatMap { QRCodeImage.make($0.text) }
         ToolPage(tool: ToolRegistry.definition(.qrCode)) {
             VStack(alignment: .leading, spacing: CGFloat(QRLayout.spacing)) {
                 TextField("Text or link", text: $preview.text)
+                    .textFieldStyle(.roundedBorder)
                     .onSubmit { preview.update(preview.text, immediate: true) }
                     .onChange(of: preview.text) { old, new in
                         preview.update(new, immediate: abs(new.count - old.count) > 1)
                     }
                     .qrMark("field")
-                PrimaryButton(title: "Make QR code", enabled: !preview.text.isEmpty) {
-                    preview.update(preview.text, immediate: true)
-                }
-                if let image {
-                    QRCodeView(image: image)
+                if let picture = preview.picture, let payload = preview.payload {
+                    QRCodeView(picture: picture, accessibilityText: payload.text)
                         .qrMark("preview")
-                    Button("Save PNG") { save(image) }
-                        .buttonStyle(.borderedProminent)
-                        .qrMark("save")
+                    HStack(spacing: 12) {
+                        Spacer(minLength: 0)
+                        PrimaryButton(title: "Copy", enabled: true, registersRun: false) { copy(picture.image) }
+                        PrimaryButton(title: "Save PNG", enabled: true, registersRun: false) { save() }
+                        Spacer(minLength: 0)
+                    }
+                    .qrMark("save")
                 } else {
                     Text("Type a link or some text.")
                         .foregroundStyle(.secondary)
@@ -96,11 +105,17 @@ struct QRTool: View {
         }
     }
 
-    private func save(_ image: NSImage) {
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+    private func copy(_ image: NSImage) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([image])
+        message = "Copied the QR code."
+    }
+
+    private func save() {
+        guard let text = preview.payload?.text, let cg = QRCodeImage.exportImage(text) else { return }
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         Task {
-            guard await permission.ensure(.downloadsFolder, retry: { save(image) }) else {
+            guard await permission.ensure(.downloadsFolder, retry: { save() }) else {
                 message = ""
                 return
             }
@@ -112,7 +127,7 @@ struct QRTool: View {
                 message = "Saved \(url.lastPathComponent)"
                 Outputs.reveal(url)
             } catch {
-                if permission.handleError(error, targetURL: downloads, retry: { save(image) }) {
+                if permission.handleError(error, targetURL: downloads, retry: { save() }) {
                     message = ""
                 } else {
                     message = error.localizedDescription

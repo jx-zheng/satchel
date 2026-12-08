@@ -76,6 +76,14 @@ public struct QRFrame: Equatable, Sendable {
     }
 }
 
+public enum QRExport {
+    /// Smallest integer scale that makes `moduleCount` pixels at least `minimumPixels` wide.
+    public static func factor(moduleCountIncludingQuietZone: Int, minimumPixels: Int = 512) -> Int {
+        let side = max(1, moduleCountIncludingQuietZone)
+        return max(1, (minimumPixels + side - 1) / side)
+    }
+}
+
 public enum QRLayout {
     public static let spacing = 16.0
     public static let previewMax = 280.0

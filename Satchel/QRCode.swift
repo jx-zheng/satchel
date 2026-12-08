@@ -1,54 +1,126 @@
 import AppKit
 import CoreImage
 import SwiftUI
+import Vision
 import SatchelCore
 
 enum QRFrames {
     static var latest: [String: CGRect] = [:]
 }
 
+struct QRPicture {
+    var image: NSImage
+    var sidePoints: CGFloat
+    var pixelsPerModule: Int
+    var cgImage: CGImage
+}
+
 enum QRCodeImage {
-    /// Renders one pixel per module, plus a quiet zone of 4 modules.
-    static func make(_ text: String) -> NSImage? {
+    static let quietModules: CGFloat = 4
+    private static let context = CIContext()
+
+    /// One pixel per module, plus a 4-module white quiet zone.
+    static func moduleBitmap(_ text: String) -> CGImage? {
         guard !text.isEmpty, let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
         filter.setValue(Data(text.utf8), forKey: "inputMessage")
         filter.setValue("M", forKey: "inputCorrectionLevel")
         guard let code = filter.outputImage else { return nil }
         let bounds = code.extent.integral
-        let quiet: CGFloat = 4
         let canvas = CGRect(
-            x: bounds.minX - quiet,
-            y: bounds.minY - quiet,
-            width: bounds.width + quiet * 2,
-            height: bounds.height + quiet * 2
+            x: bounds.minX - quietModules,
+            y: bounds.minY - quietModules,
+            width: bounds.width + quietModules * 2,
+            height: bounds.height + quietModules * 2
         )
         let background = CIImage(color: CIColor(red: 1, green: 1, blue: 1)).cropped(to: canvas)
         let composed = code.composited(over: background)
-        guard let cg = CIContext().createCGImage(composed, from: canvas) else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: canvas.width, height: canvas.height))
+        return context.createCGImage(composed, from: canvas)
+    }
+
+    static func nearestNeighbor(_ image: CGImage, factor: Int) -> CGImage? {
+        let scale = max(1, factor)
+        let width = image.width * scale
+        let height = image.height * scale
+        guard let drawing = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        drawing.interpolationQuality = .none
+        drawing.setShouldAntialias(false)
+        drawing.setAllowsAntialiasing(false)
+        drawing.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return drawing.makeImage()
+    }
+
+    /// Integer upscale so the saved file is at least 512 px on a side.
+    static func exportImage(_ text: String) -> CGImage? {
+        guard let modules = moduleBitmap(text) else { return nil }
+        let factor = QRExport.factor(moduleCountIncludingQuietZone: modules.width)
+        return nearestNeighbor(modules, factor: factor)
+    }
+
+    /// Scales so each module is an integer number of device pixels inside `maxPoints`.
+    static func picture(text: String, maxPoints: CGFloat, screenScale: CGFloat) -> QRPicture? {
+        guard let modules = moduleBitmap(text) else { return nil }
+        let scale = max(screenScale, 1)
+        let maxPixels = max(CGFloat(modules.width), floor(maxPoints * scale))
+        let pixelsPerModule = max(1, Int(maxPixels / CGFloat(modules.width)))
+        guard let scaled = nearestNeighbor(modules, factor: pixelsPerModule) else { return nil }
+        let points = CGFloat(scaled.width) / scale
+        let image = NSImage(cgImage: scaled, size: NSSize(width: points, height: points))
+        return QRPicture(image: image, sidePoints: points, pixelsPerModule: pixelsPerModule, cgImage: scaled)
+    }
+
+    static func edgeIsHard(_ image: CGImage) -> Bool {
+        guard let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else { return false }
+        let width = image.width
+        let height = image.height
+        guard width > 4, height > 4 else { return false }
+        let row = image.bytesPerRow
+        let bits = image.bitsPerPixel / 8
+        guard bits >= 3 else { return false }
+        let y = height / 2
+        func luma(_ x: Int) -> Int {
+            let offset = y * row + x * bits
+            return (Int(bytes[offset]) + Int(bytes[offset + 1]) + Int(bytes[offset + 2])) / 3
+        }
+        for x in 1..<width {
+            let previous = luma(x - 1)
+            let current = luma(x)
+            if previous >= 250 && current <= 8 { return true }
+            if previous >= 250 && current < 250 && current > 8 { return false }
+        }
+        return false
     }
 }
 
 struct QRCodeView: View {
-    var image: NSImage
-    @Environment(\.colorScheme) private var scheme
+    var picture: QRPicture
+    var accessibilityText: String
 
     var body: some View {
-        Image(nsImage: image)
-            .resizable()
+        Image(nsImage: picture.image)
             .interpolation(.none)
-            .aspectRatio(1, contentMode: .fit)
-            .frame(maxWidth: CGFloat(QRLayout.previewMax), maxHeight: CGFloat(QRLayout.previewMax))
+            .antialiased(false)
+            .frame(width: picture.sidePoints, height: picture.sidePoints)
             .padding(12)
             .background(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Palette.card(scheme))
+                    .fill(Color.white)
+                    .shadow(color: Color.black.opacity(0.16), radius: 8, y: 2)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .strokeBorder(Palette.hairline(scheme, strong: false))
+                    .strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1)
             )
             .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("QR code for \(accessibilityText)")
     }
 }
 
@@ -87,17 +159,76 @@ enum QRShotter {
             fputs("Could not create QR shot directory: \(error)\n", stderr)
             exit(1)
         }
-        let samples = [
-            ("before", "https://en.wikipedia.org"),
+        let wikipedia = "https://en.wikipedia.org"
+        guard let saved = QRCodeImage.exportImage(wikipedia) else {
+            fputs("could not export the wikipedia QR\n", stderr)
+            exit(1)
+        }
+        let savedURL = folder.appendingPathComponent("wikipedia-saved.png")
+        do {
+            try ImageFiles.write(saved, to: savedURL, type: .png, quality: nil)
+        } catch {
+            fputs("could not write wikipedia-saved.png: \(error)\n", stderr)
+            exit(1)
+        }
+        guard saved.width >= 512, saved.height >= 512, saved.width == saved.height else {
+            fputs("saved wikipedia png is \(saved.width)x\(saved.height)\n", stderr)
+            exit(1)
+        }
+        guard let modules = QRCodeImage.moduleBitmap(wikipedia), saved.width % modules.width == 0 else {
+            fputs("saved wikipedia png is not an integer module scale\n", stderr)
+            exit(1)
+        }
+        guard QRCodeImage.edgeIsHard(saved) else {
+            fputs("saved wikipedia png has a soft module edge\n", stderr)
+            exit(1)
+        }
+        let request = VNDetectBarcodesRequest()
+        request.symbologies = [.qr]
+        let handler = VNImageRequestHandler(cgImage: saved, options: [:])
+        do {
+            try handler.perform([request])
+        } catch {
+            fputs("could not decode the saved QR: \(error)\n", stderr)
+            exit(1)
+        }
+        let decoded = (request.results ?? []).compactMap(\.payloadStringValue)
+        guard decoded.contains(wikipedia) else {
+            fputs("saved QR decoded \(decoded) instead of \(wikipedia)\n", stderr)
+            exit(1)
+        }
+        fputs("saved wikipedia png \(saved.width)x\(saved.height)\n", stderr)
+
+        guard let crisp = QRCodeImage.picture(text: wikipedia, maxPoints: CGFloat(QRLayout.previewMax), screenScale: 2),
+              QRCodeImage.edgeIsHard(crisp.cgImage) else {
+            fputs("2x QR preview has a soft module edge\n", stderr)
+            exit(1)
+        }
+        let crispURL = folder.appendingPathComponent("qr-modules-2x.png")
+        do {
+            try ImageFiles.write(crisp.cgImage, to: crispURL, type: .png, quality: nil)
+        } catch {
+            fputs("could not write the 2x module capture: \(error)\n", stderr)
+            exit(1)
+        }
+        fputs("2x preview \(crisp.cgImage.width) px, \(crisp.pixelsPerModule) px per module\n", stderr)
+
+        let qrSamples = [
+            ("before", wikipedia),
             ("after", "https://en.wikpedia.org")
+        ]
+        let wifiSamples = [
+            ("before", "WIFI:T:WPA;S:Home;P:secret;;"),
+            ("after", "WIFI:T:WPA;S:Cafe;P:other;;")
         ]
         let schemes: [(String, ColorScheme, NSAppearance.Name)] = [
             ("light", .light, .aqua),
             ("dark", .dark, .darkAqua)
         ]
         for (schemeName, scheme, appearance) in schemes {
-            for (name, text) in samples {
+            for (name, text) in qrSamples {
                 let url = folder.appendingPathComponent("qr-\(name)-\(schemeName).png")
+                QRFrames.latest = [:]
                 let view = QRTool(text: text)
                     .environmentObject(AppModel(persists: false))
                     .environment(\.colorScheme, scheme)
@@ -105,7 +236,7 @@ enum QRShotter {
                     .frame(width: 980, height: 820)
                     .background(Color(nsColor: .windowBackgroundColor))
                 do {
-                    try render(view, appearance: appearance, to: url)
+                    try render(view, appearance: appearance, to: url, waitForQRFrames: true)
                 } catch {
                     fputs("QR shot \(url.lastPathComponent) failed: \(error)\n", stderr)
                     exit(1)
@@ -120,18 +251,34 @@ enum QRShotter {
                 let boxes = [field, preview, save, drop]
                 for index in boxes.indices {
                     for later in boxes.indices where later > index && boxes[index].intersects(boxes[later]) {
-                        fputs("QR layout overlap \(url.lastPathComponent) \(boxes[index]) and \(boxes[later])\n", stderr)
+                        fputs("QR layout overlap \(url.lastPathComponent)\n", stderr)
                         exit(1)
                     }
                 }
                 fputs("qr shot \(url.lastPathComponent) frames ok\n", stderr)
+            }
+            for (name, text) in wifiSamples {
+                let url = folder.appendingPathComponent("wifi-\(name)-\(schemeName).png")
+                let view = WiFiCodeSample(detail: "Network: \(name == "before" ? "Home" : "Cafe")\nPassword: \(name == "before" ? "secret" : "other")", code: text)
+                    .environmentObject(AppModel(persists: false))
+                    .environment(\.colorScheme, scheme)
+                    .frame(width: 980, height: 820)
+                    .padding(28)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                do {
+                    try render(view, appearance: appearance, to: url, waitForQRFrames: false)
+                } catch {
+                    fputs("Wi-Fi shot \(url.lastPathComponent) failed: \(error)\n", stderr)
+                    exit(1)
+                }
+                fputs("wifi shot \(url.lastPathComponent)\n", stderr)
             }
         }
         exit(0)
     }
 
     @MainActor
-    private static func render<V: View>(_ view: V, appearance: NSAppearance.Name, to url: URL) throws {
+    private static func render<V: View>(_ view: V, appearance: NSAppearance.Name, to url: URL, waitForQRFrames: Bool) throws {
         let size = NSSize(width: 980, height: 820)
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(origin: .zero, size: size)
@@ -146,10 +293,14 @@ enum QRShotter {
         window.backgroundColor = .windowBackgroundColor
         window.contentView = host
         window.orderFrontRegardless()
-        host.layoutSubtreeIfNeeded()
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-        host.layoutSubtreeIfNeeded()
-        host.displayIfNeeded()
+        let deadline = Date().addingTimeInterval(3)
+        let needed = ["field", "preview", "save", "drop"]
+        while Date() < deadline {
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            if !waitForQRFrames || needed.allSatisfy({ QRFrames.latest[$0] != nil }) { break }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
             window.close()
             throw ToolError(message: "Could not render \(url.lastPathComponent).")

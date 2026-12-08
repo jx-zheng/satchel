@@ -371,12 +371,10 @@ private struct WiFiTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .wifiPassword)
     @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var message = "Looks up the current network, then asks the keychain for its saved password."
-    @State private var qr: NSImage?
+    @State private var code: String?
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.wifiPassword)) {
-            Text(message).textSelection(.enabled)
-            if let qr { QRCodeView(image: qr) }
-            PrimaryButton(title: "Show password", enabled: true) { load() }
+            WiFiCodeSample(detail: message, code: code) { load() }
             if permission.issue != nil || simulatedPermissionDenied != nil {
                 PermissionBannerSlot(coordinator: permission)
             }
@@ -409,7 +407,7 @@ private struct WiFiTool: View {
             }
             let password = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             message = "Network: \(ssid)\nPassword: \(password)"
-            qr = qrImage("WIFI:T:WPA;S:\(ssid);P:\(password);;")
+            code = "WIFI:T:WPA;S:\(ssid);P:\(password);;"
             SatchelLog.toolRun(id: ToolID.wifiPassword.rawValue, inputs: 1, outcome: "ok", seconds: RunLog.stamp(start))
         }
     }
@@ -420,14 +418,27 @@ private struct WiFiTool: View {
         return name.isEmpty ? nil : name
     }
 
-    private func qrImage(_ text: String) -> NSImage? {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
-        filter.setValue(Data(text.utf8), forKey: "inputMessage")
-        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)) else { return nil }
-        let context = CIContext()
-        let extent = output.extent.integral
-        guard let cg = context.createCGImage(output, from: extent) else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: extent.width, height: extent.height))
+}
+
+struct WiFiCodeSample: View {
+    var detail: String
+    var code: String?
+    var onShow: () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CGFloat(QRLayout.spacing)) {
+            Text(detail)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if let code, let picture = QRCodeImage.picture(text: code, maxPoints: CGFloat(QRLayout.previewMax), screenScale: NSScreen.main?.backingScaleFactor ?? 2) {
+                QRCodeView(picture: picture, accessibilityText: code)
+            }
+            HStack(spacing: 12) {
+                Spacer(minLength: 0)
+                PrimaryButton(title: "Show password", enabled: true, registersRun: false, action: onShow)
+                Spacer(minLength: 0)
+            }
+        }
     }
 }
 
