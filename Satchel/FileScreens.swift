@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage
 import SwiftUI
 import UniformTypeIdentifiers
 import Vision
@@ -20,54 +19,88 @@ struct FileToolScreen: View {
     }
 }
 
-private struct QRTool: View {
+@MainActor
+final class QRPreviewStore: ObservableObject {
+    @Published var text: String
+    @Published private(set) var payload: QRPayload?
+    let model: QRPreviewModel
+
+    init(text: String = "https://") {
+        let model = QRPreviewModel(text: text)
+        self.model = model
+        self.text = model.text
+        self.payload = model.payload
+        model.onPublish = { [weak self] value in
+            self?.payload = value
+        }
+    }
+
+    func update(_ text: String, immediate: Bool) {
+        model.update(text, immediate: immediate)
+    }
+}
+
+struct QRTool: View {
     @StateObject private var permission = PermissionCoordinator(tool: .qrCode)
+    @StateObject private var preview: QRPreviewStore
     @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
-    @State private var text = "https://"
-    @State private var image: NSImage?
     @State private var read = ""
     @State private var message = ""
+
+    init(text: String = "https://") {
+        _preview = StateObject(wrappedValue: QRPreviewStore(text: text))
+    }
+
     var body: some View {
+        let image = preview.payload.flatMap { QRCodeImage.make($0.text) }
         ToolPage(tool: ToolRegistry.definition(.qrCode)) {
-            TextField("Text or link", text: $text)
-            PrimaryButton(title: "Make QR code", enabled: !text.isEmpty) { generate() }
-            if let image {
-                Image(nsImage: image).interpolation(.none).frame(width: 180, height: 180)
-                PrimaryButton(title: "Save PNG", enabled: true) { save() }
+            VStack(alignment: .leading, spacing: CGFloat(QRLayout.spacing)) {
+                TextField("Text or link", text: $preview.text)
+                    .onSubmit { preview.update(preview.text, immediate: true) }
+                    .onChange(of: preview.text) { old, new in
+                        preview.update(new, immediate: abs(new.count - old.count) > 1)
+                    }
+                    .qrMark("field")
+                PrimaryButton(title: "Make QR code", enabled: !preview.text.isEmpty) {
+                    preview.update(preview.text, immediate: true)
+                }
+                if let image {
+                    QRCodeView(image: image)
+                        .qrMark("preview")
+                    Button("Save PNG") { save(image) }
+                        .buttonStyle(.borderedProminent)
+                        .qrMark("save")
+                } else {
+                    Text("Type a link or some text.")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .qrMark("preview")
+                }
+                DropZone(prompt: "Or drop an image to read a code", types: MediaTypes.images, multiple: false) { urls in
+                    if let url = urls.first { decode(url) }
+                }
+                .qrMark("drop")
+                if permission.issue != nil || simulatedPermissionDenied != nil {
+                    PermissionBannerSlot(coordinator: permission)
+                }
+                if !read.isEmpty { Text(read).textSelection(.enabled) }
+                Text(message).foregroundStyle(.secondary)
             }
-            DropZone(prompt: "Or drop an image to read a code", types: MediaTypes.images, multiple: false) { urls in
-                if let url = urls.first { decode(url) }
-            }
-            if permission.issue != nil || simulatedPermissionDenied != nil {
-                PermissionBannerSlot(coordinator: permission)
-            }
-            if !read.isEmpty { Text(read).textSelection(.enabled) }
-            Text(message).foregroundStyle(.secondary)
+            .coordinateSpace(name: "qr-tool")
+            .onPreferenceChange(QRFrameKey.self) { QRFrames.latest = $0 }
         }
         .onAppear {
             guard DemoSession.enabled, DemoSession.take(.qrCode) else { return }
-            text = "https://example.com"
-            generate()
+            preview.text = "https://example.com"
+            preview.update(preview.text, immediate: true)
         }
     }
 
-    private func generate() {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return }
-        filter.setValue(Data(text.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)) else { return }
-        let context = CIContext()
-        let extent = output.extent.integral
-        guard let cg = context.createCGImage(output, from: extent) else { return }
-        image = NSImage(cgImage: cg, size: NSSize(width: extent.width, height: extent.height))
-        SatchelLog.toolRun(id: ToolID.qrCode.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
-    }
-
-    private func save() {
-        guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+    private func save(_ image: NSImage) {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         Task {
-            guard await permission.ensure(.downloadsFolder, retry: { save() }) else {
+            guard await permission.ensure(.downloadsFolder, retry: { save(image) }) else {
                 message = ""
                 return
             }
@@ -79,7 +112,7 @@ private struct QRTool: View {
                 message = "Saved \(url.lastPathComponent)"
                 Outputs.reveal(url)
             } catch {
-                if permission.handleError(error, targetURL: downloads, retry: { save() }) {
+                if permission.handleError(error, targetURL: downloads, retry: { save(image) }) {
                     message = ""
                 } else {
                     message = error.localizedDescription

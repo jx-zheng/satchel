@@ -739,21 +739,12 @@ enum SelfTest {
 
 enum QRJobs {
     static func writePNG(text: String, nextTo: URL) throws -> URL {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else {
-            throw ToolError(message: "QR generator is unavailable.")
-        }
-        filter.setValue(Data(text.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)) else {
+        guard let image = QRCodeImage.make(text),
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
             throw ToolError(message: "Could not draw the QR code.")
         }
-        let context = CIContext()
-        let extent = output.extent.integral
-        guard let image = context.createCGImage(output, from: extent) else {
-            throw ToolError(message: "Could not render the QR code.")
-        }
         let url = try Outputs.make(nextTo: nextTo, suffix: "-qr", ext: "png")
-        try ImageFiles.write(image, to: url, type: .png, quality: nil)
+        try ImageFiles.write(cg, to: url, type: .png, quality: nil)
         return url
     }
 }
