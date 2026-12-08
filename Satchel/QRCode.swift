@@ -5,7 +5,17 @@ import Vision
 import SatchelCore
 
 enum QRFrames {
+    static let needed = ["field", "preview", "save", "drop"]
     static var latest: [String: CGRect] = [:]
+    static var onReady: (() -> Void)?
+
+    static func note(_ frames: [String: CGRect]) {
+        latest = frames
+        guard needed.allSatisfy({ frames[$0] != nil }) else { return }
+        let fire = onReady
+        onReady = nil
+        fire?()
+    }
 }
 
 struct QRPicture {
@@ -145,13 +155,13 @@ struct QRShotDriver: View {
     var body: some View {
         Color.clear
             .frame(width: 4, height: 4)
-            .task { QRShotter.writeAll(directory: directory) }
+            .task { await QRShotter.writeAll(directory: directory) }
     }
 }
 
 enum QRShotter {
     @MainActor
-    static func writeAll(directory: String) {
+    static func writeAll(directory: String) async {
         let folder = URL(fileURLWithPath: directory, isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -236,7 +246,7 @@ enum QRShotter {
                     .frame(width: 980, height: 820)
                     .background(Color(nsColor: .windowBackgroundColor))
                 do {
-                    try render(view, appearance: appearance, to: url, waitForQRFrames: true)
+                    try await render(view, appearance: appearance, to: url, waitForQRFrames: true)
                 } catch {
                     fputs("QR shot \(url.lastPathComponent) failed: \(error)\n", stderr)
                     exit(1)
@@ -259,19 +269,34 @@ enum QRShotter {
             }
             for (name, text) in wifiSamples {
                 let url = folder.appendingPathComponent("wifi-\(name)-\(schemeName).png")
-                let view = WiFiCodeSample(detail: "Network: \(name == "before" ? "Home" : "Cafe")\nPassword: \(name == "before" ? "secret" : "other")", code: text)
-                    .environmentObject(AppModel(persists: false))
-                    .environment(\.colorScheme, scheme)
-                    .frame(width: 980, height: 820)
-                    .padding(28)
-                    .background(Color(nsColor: .windowBackgroundColor))
+                let network = name == "before" ? "Home" : "Cafe"
+                let password = name == "before" ? "secret" : "other"
+                let view = ToolPage(tool: ToolRegistry.definition(.wifiPassword)) {
+                    WiFiCodeSample(detail: "Network: \(network)\nPassword: \(password)", code: text)
+                }
+                .environmentObject(AppModel(persists: false))
+                .environment(\.colorScheme, scheme)
+                .frame(width: 980, height: 820)
+                .background(Color(nsColor: .windowBackgroundColor))
                 do {
-                    try render(view, appearance: appearance, to: url, waitForQRFrames: false)
+                    try await render(view, appearance: appearance, to: url, waitForQRFrames: false)
                 } catch {
                     fputs("Wi-Fi shot \(url.lastPathComponent) failed: \(error)\n", stderr)
                     exit(1)
                 }
                 fputs("wifi shot \(url.lastPathComponent)\n", stderr)
+            }
+            let keyboardPage = folder.appendingPathComponent("clean-keyboard-page-\(schemeName).png")
+            let keyboardView = CleanKeyboardTool(systemTap: false)
+                .environmentObject(AppModel(persists: false))
+                .environment(\.colorScheme, scheme)
+                .frame(width: 980, height: 820)
+                .background(Color(nsColor: .windowBackgroundColor))
+            do {
+                try await render(keyboardView, appearance: appearance, to: keyboardPage, waitForQRFrames: false)
+            } catch {
+                fputs("Keyboard page shot failed: \(error)\n", stderr)
+                exit(1)
             }
             let keyboard = folder.appendingPathComponent("clean-keyboard-active-\(schemeName).png")
             do {
@@ -287,24 +312,28 @@ enum QRShotter {
                 .frame(width: 980, height: 820)
                 .background(Color(nsColor: .windowBackgroundColor))
             do {
-                try render(presentationView, appearance: appearance, to: presentation, waitForQRFrames: false)
+                try await render(presentationView, appearance: appearance, to: presentation, waitForQRFrames: false)
             } catch {
                 fputs("Presentation shot failed: \(error)\n", stderr)
                 exit(1)
             }
             let ytdlpStates: [(String, YTDLPSectionState)] = [
                 ("missing", .notInstalled),
-                ("installed", .installed(version: "2025.10.14", path: "~/Library/Application Support/Satchel/bin/yt-dlp")),
+                ("downloading", .downloading(fraction: 0.45)),
+                ("installed", .installed(version: "2025.10.14")),
+                ("uptodate", .installed(version: "2025.10.14", upToDate: true)),
                 ("system", .systemDetected(path: "/opt/homebrew/bin/yt-dlp"))
             ]
             for (name, status) in ytdlpStates {
                 let url = folder.appendingPathComponent("ytdlp-\(name)-\(schemeName).png")
-                let view = YTDLPSection(state: status)
-                    .padding(28)
-                    .frame(width: 720, alignment: .leading)
+                let view = DownloadVideoTool(preview: status)
+                    .environmentObject(AppModel(persists: false))
+                    .environment(\.colorScheme, scheme)
+                    .environment(\.satchelSnapshot, true)
+                    .frame(width: 980, height: 820)
                     .background(Color(nsColor: .windowBackgroundColor))
                 do {
-                    try render(view, appearance: appearance, to: url, waitForQRFrames: false, size: NSSize(width: 720, height: 420))
+                    try await render(view, appearance: appearance, to: url, waitForQRFrames: false)
                 } catch {
                     fputs("yt-dlp shot failed: \(error)\n", stderr)
                     exit(1)
@@ -315,10 +344,11 @@ enum QRShotter {
     }
 
     @MainActor
-    private static func render<V: View>(_ view: V, appearance: NSAppearance.Name, to url: URL, waitForQRFrames: Bool, size: NSSize = NSSize(width: 980, height: 820)) throws {
+    private static func render<V: View>(_ view: V, appearance: NSAppearance.Name, to url: URL, waitForQRFrames: Bool, size: NSSize = NSSize(width: 980, height: 820)) async throws {
+        let named = NSAppearance(named: appearance)
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(origin: .zero, size: size)
-        host.appearance = NSAppearance(named: appearance)
+        host.appearance = named
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.borderless],
@@ -326,16 +356,39 @@ enum QRShotter {
             defer: false
         )
         window.isOpaque = true
-        window.backgroundColor = .windowBackgroundColor
+        window.appearance = named
+        let previousAppearance = NSAppearance.current
+        NSAppearance.current = named
+        let background = NSColor.windowBackgroundColor
+        NSAppearance.current = previousAppearance
+        window.backgroundColor = background
+        host.wantsLayer = true
+        host.layer?.backgroundColor = background.cgColor
         window.contentView = host
+        let gate = FrameGate()
+        if waitForQRFrames {
+            QRFrames.latest = [:]
+            QRFrames.onReady = { gate.succeed() }
+        }
         window.orderFrontRegardless()
-        let deadline = Date().addingTimeInterval(3)
-        let needed = ["field", "preview", "save", "drop"]
-        while Date() < deadline {
+        if waitForQRFrames {
+            do {
+                try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                    gate.store(continuation)
+                    QRFrames.note(QRFrames.latest)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                        gate.fail(ToolError(message: "The QR image was not published in time."))
+                    }
+                }
+            } catch {
+                QRFrames.onReady = nil
+                window.close()
+                throw error
+            }
+            QRFrames.onReady = nil
+        } else {
             host.layoutSubtreeIfNeeded()
             host.displayIfNeeded()
-            if !waitForQRFrames || needed.allSatisfy({ QRFrames.latest[$0] != nil }) { break }
-            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
         }
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
             window.close()
@@ -348,5 +401,43 @@ enum QRShotter {
         }
         try encoded.write(to: url)
         window.close()
+    }
+}
+
+private final class FrameGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Error>?
+    private var finished = false
+
+    func store(_ continuation: CheckedContinuation<Void, Error>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            continuation.resume()
+            return
+        }
+        self.continuation = continuation
+        lock.unlock()
+    }
+
+    func succeed() {
+        finish(.success(()))
+    }
+
+    func fail(_ error: Error) {
+        finish(.failure(error))
+    }
+
+    private func finish(_ result: Result<Void, Error>) {
+        lock.lock()
+        if finished {
+            lock.unlock()
+            return
+        }
+        finished = true
+        let continuation = self.continuation
+        self.continuation = nil
+        lock.unlock()
+        continuation?.resume(with: result)
     }
 }
