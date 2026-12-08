@@ -739,8 +739,7 @@ enum SelfTest {
 
 enum QRJobs {
     static func writePNG(text: String, nextTo: URL) throws -> URL {
-        guard let image = QRCodeImage.make(text),
-              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+        guard let cg = QRCodeImage.exportImage(text) else {
             throw ToolError(message: "Could not draw the QR code.")
         }
         let url = try Outputs.make(nextTo: nextTo, suffix: "-qr", ext: "png")
