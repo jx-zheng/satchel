@@ -96,7 +96,7 @@ struct QRTool: View {
                 Text(message).foregroundStyle(.secondary)
             }
             .coordinateSpace(name: "qr-tool")
-            .onPreferenceChange(QRFrameKey.self) { QRFrames.latest = $0 }
+            .onPreferenceChange(QRFrameKey.self) { QRFrames.note($0) }
         }
         .onAppear {
             guard DemoSession.enabled, DemoSession.take(.qrCode) else { return }
