@@ -136,7 +136,7 @@ enum Snapshotter {
                         Text("Keyboard paused")
                             .font(.system(size: 36, weight: .bold))
                             .foregroundStyle(.white)
-                        Text("Wipe the keys. Hold Escape, or click Done.")
+                        Text(KeyboardCover.hint)
                             .foregroundStyle(.white.opacity(0.8))
                         Button("Done") {}
                             .buttonStyle(.borderedProminent)
