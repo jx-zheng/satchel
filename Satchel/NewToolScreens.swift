@@ -14,7 +14,8 @@ struct DownloadVideoTool: View {
     @State private var message = ""
     @State private var output: URL?
     @State private var failed = false
-    @State private var ytdlpNote = "Direct files and HLS playlists download on this Mac."
+    @State private var ytdlp = YTDLPSectionState.notInstalled
+    @State private var ytdlpError = ""
 
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.downloadVideo)) {
@@ -27,11 +28,11 @@ struct DownloadVideoTool: View {
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.accent.opacity(0.08)))
             TextField("https://…", text: $link)
                 .textFieldStyle(.roundedBorder)
-            Toggle("Use yt-dlp for a page, if you installed it", isOn: $allowPageTool)
-            Text(ytdlpNote)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Use yt-dlp for a page", isOn: $allowPageTool)
+            YTDLPSection(state: ytdlp, error: ytdlpError, onInstall: { install(update: false) }, onUpdate: { install(update: true) }, onChoice: { choice in
+                YTDLPInstaller.remember(choice)
+                refreshYTDLP(probing: false)
+            })
             PrimaryButton(title: running ? "Downloading…" : "Download", enabled: link.contains("://") && !running) {
                 run()
             }
@@ -53,13 +54,45 @@ struct DownloadVideoTool: View {
         }
         .onAppear {
             guard !snapshot else { return }
+            refreshYTDLP(probing: true)
+        }
+    }
+
+    private func refreshYTDLP(probing: Bool) {
+        let apply = {
+            let location = YTDLPInstaller.location()
+            let version = location.bundled.flatMap { YTDLPInstaller.version(of: $0) }
+            ytdlp = YTDLPSectionState(location: location, version: version, busy: false, progress: "")
+        }
+        if probing {
             DispatchQueue.global(qos: .utility).async {
-                let installed = VideoDownload.ytdlpBinary() != nil
+                let location = YTDLPInstaller.location()
+                let version = location.bundled.flatMap { YTDLPInstaller.version(of: $0) }
                 DispatchQueue.main.async {
-                    ytdlpNote = installed
-                        ? "yt-dlp was found on this Mac and will be used only for page links."
-                        : "yt-dlp is not installed. Direct files and HLS playlists still download."
+                    ytdlp = YTDLPSectionState(location: location, version: version, busy: false, progress: "")
                 }
+            }
+        } else {
+            apply()
+        }
+    }
+
+    private func install(update: Bool) {
+        ytdlp.busy = true
+        ytdlp.progress = update ? "Updating yt-dlp." : "Installing yt-dlp."
+        ytdlpError = ""
+        Task {
+            do {
+                let version = try await YTDLPInstaller.installLatest { note in
+                    ytdlp.progress = note
+                }
+                YTDLPInstaller.remember(.satchel)
+                ytdlp.busy = false
+                refreshYTDLP(probing: false)
+                ytdlp.progress = "Installed \(version). Quarantine was removed from Satchel's download."
+            } catch {
+                ytdlp.busy = false
+                ytdlpError = error.localizedDescription
             }
         }
     }
@@ -99,6 +132,87 @@ struct DownloadVideoTool: View {
             }
             running = false
         }
+    }
+}
+
+struct YTDLPSectionState: Equatable {
+    var location: YTDLPLocation
+    var version: String?
+    var busy: Bool
+    var progress: String
+
+    static let notInstalled = YTDLPSectionState(
+        location: YTDLPLocation(bundled: nil, system: nil, choice: .satchel),
+        version: nil,
+        busy: false,
+        progress: ""
+    )
+
+    static func installed(version: String, path: String) -> YTDLPSectionState {
+        YTDLPSectionState(
+            location: YTDLPLocation(bundled: path, system: nil, choice: .satchel),
+            version: version,
+            busy: false,
+            progress: ""
+        )
+    }
+
+    static func systemDetected(path: String) -> YTDLPSectionState {
+        YTDLPSectionState(
+            location: YTDLPLocation(bundled: nil, system: path, choice: .system),
+            version: nil,
+            busy: false,
+            progress: ""
+        )
+    }
+}
+
+struct YTDLPSection: View {
+    var state: YTDLPSectionState
+    var error: String = ""
+    var onInstall: () -> Void = {}
+    var onUpdate: () -> Void = {}
+    var onChoice: (YTDLPChoice) -> Void = { _ in }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let path = state.location.bundled {
+                Text("Satchel's copy: \(path)")
+                if let version = state.version {
+                    Text("Version \(version)")
+                }
+            } else {
+                Text("Satchel's copy is not installed.")
+            }
+            if let system = state.location.system {
+                Text("System yt-dlp: \(system)")
+                Picker("yt-dlp", selection: Binding(
+                    get: { state.location.choice },
+                    set: { onChoice($0) }
+                )) {
+                    Text("Use Satchel's copy").tag(YTDLPChoice.satchel)
+                    Text("Use system yt-dlp").tag(YTDLPChoice.system)
+                }
+                .pickerStyle(.radioGroup)
+            }
+            Text("Install and update download yt-dlp_macos from the GitHub release, check SHA2-256SUMS, and store it in Application Support. Nothing is fetched until you press a button. Satchel removes the quarantine flag from that download so Gatekeeper does not block it.")
+                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                Button(state.location.bundled == nil ? "Install yt-dlp" : "Update yt-dlp") {
+                    if state.location.bundled == nil { onInstall() } else { onUpdate() }
+                }
+                .disabled(state.busy)
+            }
+            if state.busy || !state.progress.isEmpty {
+                Text(state.progress)
+            }
+            if !error.isEmpty {
+                Text(error).foregroundStyle(.red)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

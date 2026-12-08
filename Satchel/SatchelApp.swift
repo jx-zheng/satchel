@@ -159,6 +159,17 @@ struct SatchelApp: App {
 }
 
 final class SatchelDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard Launch.snapshotDirectory == nil, Launch.qrShotDirectory == nil,
+              Launch.selfTestDirectory == nil, Launch.selfTestJob == nil,
+              Launch.perfDirectory == nil, Launch.demoDirectory == nil else { return }
+        PresentationController.recoverIfNeeded()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        PresentationController.turnOff()
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             _ = url.startAccessingSecurityScopedResource()
