@@ -461,7 +461,7 @@ enum VideoDownload {
         if isDirectMedia(url) {
             return try await file(url, directory: directory, progress: progress)
         }
-        throw ToolError(message: "That link is not a direct video or playlist. Install yt-dlp yourself if you have the rights to save it. Satchel does not include yt-dlp or ffmpeg.")
+        throw ToolError(message: "That link is not a direct video or playlist. Install yt-dlp in Download Video if you have the right to save the page.")
     }
 
     static func ytdlpBinary() -> String? {

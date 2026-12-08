@@ -500,7 +500,7 @@ struct CommandResult {
 }
 
 enum Commands {
-    static func run(_ path: String, _ args: [String]) -> CommandResult {
+    static func run(_ path: String, _ args: [String], timeout: TimeInterval? = nil) -> CommandResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
@@ -512,7 +512,19 @@ enum Commands {
         } catch {
             return CommandResult(status: 1, output: error.localizedDescription)
         }
-        process.waitUntilExit()
+        if let timeout {
+            let limit = Date().addingTimeInterval(timeout)
+            while process.isRunning && Date() < limit {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+                return CommandResult(status: 1, output: "timed out")
+            }
+        } else {
+            process.waitUntilExit()
+        }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         return CommandResult(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
     }
