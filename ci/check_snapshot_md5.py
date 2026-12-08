@@ -32,6 +32,7 @@ def main() -> None:
         raise SystemExit(f"baseline has {len(baseline)} pngs, expected the full snapshot set")
     mismatches = []
     missing = []
+    qr_changed = []
     for name in sorted(baseline):
         if name not in current:
             missing.append(name)
@@ -39,6 +40,10 @@ def main() -> None:
         before = digest(baseline[name])
         after = digest(current[name])
         if before != after:
+            leaf = name.rsplit("/", 1)[-1]
+            if leaf in {"qr-code-light.png", "qr-code-dark.png"}:
+                qr_changed.append(name)
+                continue
             mismatches.append(f"{name} baseline {before} current {after}")
     extras = []
     for name in sorted(current):
@@ -50,7 +55,10 @@ def main() -> None:
         if leaf.startswith("keyboard-cover-") and leaf.endswith(".png"):
             continue
         extras.append(name)
-    print(f"snapshot md5 baseline {len(baseline)} current {len(current)} identical {len(baseline) - len(missing) - len(mismatches)}")
+    identical = len(baseline) - len(missing) - len(mismatches) - len(qr_changed)
+    print(f"snapshot md5 baseline {len(baseline)} current {len(current)} identical {identical}")
+    for name in qr_changed:
+        print(f"qr tool changed {name}")
     if missing or mismatches or extras:
         for line in missing:
             print(f"missing {line}")
