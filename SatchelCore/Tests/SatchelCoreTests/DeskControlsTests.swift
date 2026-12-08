@@ -14,6 +14,16 @@ final class DeskControlsTests: XCTestCase {
         XCTAssertEqual(exit.decide(.flagsChanged, now: start), .block)
         XCTAssertTrue(CoverExit.timedOut(activeSince: start, now: start.addingTimeInterval(180)))
         XCTAssertFalse(CoverExit.timedOut(activeSince: start, now: start.addingTimeInterval(179)))
+        XCTAssertTrue(CoverExit.shouldRelease(activeSince: start, escapeDownSince: nil, now: start.addingTimeInterval(180)))
+        XCTAssertFalse(CoverExit.shouldRelease(activeSince: start, escapeDownSince: nil, now: start.addingTimeInterval(179)))
+        XCTAssertTrue(CoverExit.shouldRelease(activeSince: start, escapeDownSince: start, now: start.addingTimeInterval(1.2)))
+        XCTAssertFalse(CoverExit.shouldRelease(activeSince: start, escapeDownSince: start, now: start.addingTimeInterval(1.0)))
+        XCTAssertFalse(CoverExit.shouldRelease(activeSince: start, escapeDownSince: nil, now: start.addingTimeInterval(1.2)))
+        XCTAssertEqual(CoverLimits.modeLine(systemTap: true), CoverLimits.systemBlocked)
+        XCTAssertEqual(CoverLimits.modeLine(systemTap: false), CoverLimits.typingOnly)
+        XCTAssertTrue(CoverLimits.blockedAnyway.contains { $0.contains("Touch ID") && $0.contains("power") })
+        XCTAssertTrue(CoverLimits.blockedAnyway.contains { $0.contains("Secure Input") })
+        XCTAssertTrue(CoverLimits.blockedAnyway.contains { $0.contains("Globe") })
     }
 
     func testSystemDefinedSubtype8IsBlockedAndSubtype7IsNot() {
@@ -46,6 +56,55 @@ final class DeskControlsTests: XCTestCase {
         XCTAssertTrue(PresentationMode.needsRecovery(on))
     }
 
+    func testPresentationDockSequencePersistsBeforeWriting() {
+        let dock = FakeDock(settings: PresentationSettings(dockAutohide: false, dockAutohideDelay: 0.2, finderCreateDesktop: true))
+        let store = FakePresentationStore()
+        PresentationDriver.turnOn(dock: dock, store: store, presentationOptionsRaw: 0)
+        XCTAssertEqual(store.log, ["save:true:false"])
+        XCTAssertEqual(dock.log, ["autohide:true", "createDesktop:false"])
+        XCTAssertEqual(store.session?.saved.dockAutohideDelay, 0.2)
+        XCTAssertFalse(dock.log.contains { $0.contains("delay") })
+
+        dock.log.removeAll()
+        store.log.removeAll()
+        PresentationDriver.turnOn(dock: dock, store: store, presentationOptionsRaw: 9)
+        XCTAssertEqual(dock.log, [])
+        XCTAssertEqual(store.session?.saved.dockAutohide, false)
+
+        PresentationDriver.turnOff(dock: dock, store: store)
+        XCTAssertEqual(store.log.last, "save:false:false")
+        XCTAssertEqual(dock.log, ["autohide:false", "createDesktop:true"])
+        XCTAssertFalse(store.session?.applied ?? true)
+    }
+
+    func testPresentationLeavesAutohideOnWhenItStartedOn() {
+        let dock = FakeDock(settings: PresentationSettings(dockAutohide: true, dockAutohideDelay: nil, finderCreateDesktop: false))
+        let store = FakePresentationStore()
+        PresentationDriver.turnOn(dock: dock, store: store, presentationOptionsRaw: 0)
+        XCTAssertEqual(dock.log, ["autohide:true"])
+        PresentationDriver.turnOff(dock: dock, store: store)
+        XCTAssertEqual(dock.log.filter { $0.hasPrefix("autohide") }.last, "autohide:true")
+        XCTAssertEqual(dock.log.last, "createDesktop:false")
+    }
+
+    func testPresentationQuitAndCrashRecoveryMatchTurnOff() {
+        let original = PresentationSettings(dockAutohide: false, dockAutohideDelay: nil, finderCreateDesktop: true)
+        let on = PresentationSequence.turnOn(current: original, existing: nil, presentationOptionsRaw: 0)
+        guard case .persist(let session) = on.first else {
+            return XCTFail("missing snapshot")
+        }
+        let quit = PresentationSequence.turnOff(session: session)
+        let crash = PresentationSequence.recover(session)
+        XCTAssertEqual(quit, crash)
+        XCTAssertEqual(quit.first, .persist(PresentationMode.turnOff(session)))
+        if case .write(let changes) = quit.last {
+            XCTAssertEqual(changes, [.autohide(false), .createDesktop(true)])
+        } else {
+            XCTFail("restore did not write the snapshot")
+        }
+        XCTAssertTrue(PresentationSequence.recover(PresentationMode.turnOff(session)).isEmpty)
+    }
+
     func testYTDLPChecksumChoiceAndPath() {
         let listing = """
         abcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcdefabcd  yt-dlp_macos
@@ -68,5 +127,44 @@ final class DeskControlsTests: XCTestCase {
         XCTAssertEqual(YTDLPResolver.selectedPath(satchel), "/tmp/Satchel/bin/yt-dlp")
         let fallback = YTDLPLocation(bundled: nil, system: "/usr/local/bin/yt-dlp", choice: .satchel)
         XCTAssertEqual(YTDLPResolver.selectedPath(fallback), "/usr/local/bin/yt-dlp")
+        XCTAssertEqual(YTDLPUpdate.decide(installedVersion: nil, releaseTag: "2025.10.14"), .install)
+        XCTAssertEqual(YTDLPUpdate.decide(installedVersion: "2025.10.14", releaseTag: "v2025.10.14"), .upToDate("2025.10.14"))
+        XCTAssertEqual(YTDLPUpdate.decide(installedVersion: "2024.01.01", releaseTag: "2025.10.14"), .install)
+    }
+}
+
+private final class FakeDock: DockSettingsAdapter {
+    var settings: PresentationSettings
+    var log: [String] = []
+
+    init(settings: PresentationSettings) {
+        self.settings = settings
+    }
+
+    func read() -> PresentationSettings { settings }
+
+    func write(_ changes: [DockWrite]) {
+        for change in changes {
+            switch change {
+            case .autohide(let value):
+                log.append("autohide:\(value)")
+                settings.dockAutohide = value
+            case .createDesktop(let value):
+                log.append("createDesktop:\(value)")
+                settings.finderCreateDesktop = value
+            }
+        }
+    }
+}
+
+private final class FakePresentationStore: PresentationStoring {
+    var session: PresentationSession?
+    var log: [String] = []
+
+    func loadSession() -> PresentationSession? { session }
+
+    func saveSession(_ session: PresentationSession) {
+        self.session = session
+        log.append("save:\(session.applied):\(session.saved.dockAutohide)")
     }
 }

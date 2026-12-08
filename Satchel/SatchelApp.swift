@@ -92,6 +92,20 @@ enum SatchelMain {
                 }
             }
             dispatchMain()
+        } else if CommandLine.arguments.contains("--presentation-probe") {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            Task { @MainActor in
+                let report = PresentationController.probeLine()
+                fputs(report + "\n", stderr)
+                let lines = report.split(separator: "\n").map(String.init)
+                let during = lines.first { $0.hasPrefix("autohide during ") }?.hasSuffix("1") == true
+                let before = lines.first { $0.hasPrefix("autohide before ") }
+                let after = lines.first { $0.hasPrefix("autohide after ") }
+                let restored = before?.replacingOccurrences(of: "before", with: "after") == after
+                exit(during && restored ? 0 : 1)
+            }
+            app.run()
         } else if let job = Launch.selfTestJob {
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)

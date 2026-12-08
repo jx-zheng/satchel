@@ -578,14 +578,42 @@ private struct PresentationTool: View {
     }
 }
 
-private struct CleanKeyboardTool: View {
-    @State private var message = "The cover pauses keys that reach Satchel. Brightness, volume, and media keys pause when Accessibility is allowed. The power button, Touch ID, and the Globe key on some keyboards still work. Hold Escape, click Done, or wait 3 minutes."
+struct CleanKeyboardTool: View {
+    var systemTap: Bool? = nil
+    @State private var trusted = false
+
     var body: some View {
+        let tap = systemTap ?? trusted
         ToolPage(tool: ToolRegistry.definition(.cleanKeyboard)) {
-            Text(message)
+            Text(CoverLimits.modeLine(systemTap: tap))
+                .font(.body.weight(.semibold))
+            if !tap {
+                Button("Open Accessibility") {
+                    if let url = URL(string: PermissionKind.accessibility.settingsURLString) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+            Text("These still work while the cover is up:")
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(CoverLimits.blockedAnyway, id: \.self) { line in
+                    Text(line)
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            Text("Hold Escape, click Done, or wait 3 minutes. The mouse is not blocked.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
             PrimaryButton(title: "Start cleaning", enabled: true) {
-                KeyboardCover.shared.show()
+                let blocked = KeyboardCover.shared.show()
+                trusted = blocked && KeyboardCover.shared.systemKeysPaused()
                 SatchelLog.toolRun(id: ToolID.cleanKeyboard.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
+            }
+        }
+        .onAppear {
+            if systemTap == nil {
+                trusted = AXIsProcessTrusted()
             }
         }
     }
@@ -603,17 +631,21 @@ final class KeyboardCover {
     private var panel: NSPanel?
     private var monitor: Any?
     private var exit = CoverExit(activeSince: Date())
-    private var timeout: DispatchWorkItem?
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
-    private var escapeCheck: DispatchWorkItem?
+    private let clockQueue = DispatchQueue(label: "satchel.cover.clock")
+    private var timeoutSource: DispatchSourceTimer?
+    private var escapeSource: DispatchSourceTimer?
+    private let stateLock = NSLock()
     private let doneTarget = CoverDoneTarget()
 
     @discardableResult
     func show() -> Bool {
         guard let screen = NSScreen.main else { return false }
         hide()
+        stateLock.lock()
         exit = CoverExit(activeSince: Date())
+        stateLock.unlock()
         let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
         panel.level = .screenSaver
         panel.backgroundColor = NSColor.black.withAlphaComponent(0.92)
@@ -628,10 +660,45 @@ final class KeyboardCover {
                 self.handleLocal(event)
             }
         }
-        let work = DispatchWorkItem { [weak self] in self?.hide() }
-        timeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + CoverExit.timeout, execute: work)
+        armClock()
         return true
+    }
+
+    private func armClock() {
+        timeoutSource?.cancel()
+        let source = DispatchSource.makeTimerSource(queue: clockQueue)
+        source.schedule(deadline: .now() + CoverExit.timeout, repeating: .never)
+        source.setEventHandler { [weak self] in
+            self?.releaseIfNeeded()
+        }
+        source.resume()
+        timeoutSource = source
+    }
+
+    private func armEscapeClock() {
+        escapeSource?.cancel()
+        let source = DispatchSource.makeTimerSource(queue: clockQueue)
+        source.schedule(deadline: .now() + CoverExit.escapeHold + 0.05, repeating: .never)
+        source.setEventHandler { [weak self] in
+            self?.releaseIfNeeded()
+        }
+        source.resume()
+        escapeSource = source
+    }
+
+    private func releaseIfNeeded() {
+        let now = Date()
+        stateLock.lock()
+        let active = exit.activeSince
+        let escapeDown = exit.escapeDownSince
+        stateLock.unlock()
+        guard CoverExit.shouldRelease(activeSince: active, escapeDownSince: escapeDown, now: now) else { return }
+        disableTapFromAnyThread()
+        DispatchQueue.main.async { [weak self] in self?.hide() }
+    }
+
+    private func disableTapFromAnyThread() {
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
     }
 
     func systemKeysPaused() -> Bool { tap != nil }
@@ -692,18 +759,15 @@ final class KeyboardCover {
     }
 
     private func note(_ kind: CoverEvent) {
+        stateLock.lock()
         let decision = exit.decide(kind, now: Date())
+        let holdingEscape = exit.escapeDownSince != nil
+        stateLock.unlock()
         if case .keyUp(CoverExit.escapeKey) = kind {
-            escapeCheck?.cancel()
-            escapeCheck = nil
-        } else if case .keyDown(CoverExit.escapeKey) = kind, exit.escapeDownSince != nil {
-            escapeCheck?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                guard let self, let since = self.exit.escapeDownSince else { return }
-                if Date().timeIntervalSince(since) > CoverExit.escapeHold { self.hide() }
-            }
-            escapeCheck = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + CoverExit.escapeHold + 0.05, execute: work)
+            escapeSource?.cancel()
+            escapeSource = nil
+        } else if case .keyDown(CoverExit.escapeKey) = kind, holdingEscape {
+            armEscapeClock()
         }
         if decision == .leave { hide() }
     }
@@ -790,10 +854,11 @@ final class KeyboardCover {
     }
 
     func hide() {
-        timeout?.cancel()
-        timeout = nil
-        escapeCheck?.cancel()
-        escapeCheck = nil
+        timeoutSource?.cancel()
+        timeoutSource = nil
+        escapeSource?.cancel()
+        escapeSource = nil
+        disableTapFromAnyThread()
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         if let source = tapSource {

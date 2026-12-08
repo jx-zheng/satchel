@@ -129,6 +129,34 @@ jobs:
           name: satchel-qr-screenshots
           path: ${{ runner.temp }}/qr-shots
           if-no-files-found: error
+      - name: Self-test one tool
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -x "$APP/Contents/MacOS/Satchel"
+          mkdir -p "$RUNNER_TEMP/selftest-one"
+          "$APP/Contents/MacOS/Satchel" --selftest-one qr-code "$RUNNER_TEMP/selftest-one"
+          grep -q "SELFTEST qr-code PASS" "$RUNNER_TEMP/selftest-one/result.txt"
+          test -s "$RUNNER_TEMP/selftest-one/fixtures/photo.png"
+      - name: Presentation mode Dock restore
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -x "$APP/Contents/MacOS/Satchel"
+          before="$(defaults read com.apple.dock autohide 2>/dev/null || echo 0)"
+          echo "shell autohide before ${before}"
+          "$APP/Contents/MacOS/Satchel" --presentation-probe
+          after="$(defaults read com.apple.dock autohide 2>/dev/null || echo 0)"
+          echo "shell autohide after ${after}"
+          python3 - "$before" "$after" <<'PY'
+          import sys
+          def norm(value):
+              return "1" if value.strip().lower() in {"1", "true"} else "0"
+          before, after = norm(sys.argv[1]), norm(sys.argv[2])
+          if before != after:
+              raise SystemExit(f"autohide changed from {before} to {after}")
+          print(f"autohide restored {before}")
+          PY
       - name: Record demo
         timeout-minutes: 20
         run: |
@@ -331,8 +359,8 @@ jobs:
           tools = [line for line in lines if line.startswith("SELFTEST ") and not line.startswith("SELFTEST tab-hit") and not line.startswith("SELFTEST permission-gate")]
           counts = Counter(line.split()[2] for line in tools if len(line.split()) >= 3)
           print("tool counts", dict(counts), "tools", len(tools))
-          if counts["PASS"] != 95 or counts["SKIP"] != 7 or counts.get("FAIL", 0) != 0 or len(tools) != 102:
-              raise SystemExit(f"expected 95 pass / 7 skip / 0 fail across 102 tools, got {dict(counts)} from {len(tools)}")
+          if counts["PASS"] != 96 or counts["SKIP"] != 6 or counts.get("FAIL", 0) != 0 or len(tools) != 102:
+              raise SystemExit(f"expected 96 pass / 6 skip / 0 fail across 102 tools, got {dict(counts)} from {len(tools)}")
           if not any(line.startswith("SELFTEST tab-hit PASS") for line in lines):
               raise SystemExit("tab-hit did not pass")
           if not any(line.startswith("SELFTEST permission-gate PASS") for line in lines):

@@ -44,6 +44,13 @@ public struct CoverExit: Equatable, Sendable {
         now.timeIntervalSince(activeSince) >= timeout
     }
 
+    /// True when the background timer should drop the event tap without waiting for the main thread.
+    public static func shouldRelease(activeSince: Date, escapeDownSince: Date?, now: Date) -> Bool {
+        if timedOut(activeSince: activeSince, now: now) { return true }
+        guard let escapeDownSince else { return false }
+        return now.timeIntervalSince(escapeDownSince) > escapeHold
+    }
+
     public mutating func decide(_ event: CoverEvent, now: Date) -> CoverDecision {
         if Self.timedOut(activeSince: activeSince, now: now) { return .leave }
         switch event {
@@ -63,6 +70,20 @@ public struct CoverExit: Equatable, Sendable {
         case .other:
             return .pass
         }
+    }
+}
+
+public enum CoverLimits {
+    public static let systemBlocked = "System keys blocked"
+    public static let typingOnly = "Only typing keys blocked: grant Accessibility to block media and brightness keys"
+    public static let blockedAnyway = [
+        "Touch ID and the power button still work.",
+        "Secure Input fields, such as password prompts, still take typing.",
+        "The Fn or Globe key still works on some keyboards."
+    ]
+
+    public static func modeLine(systemTap: Bool) -> String {
+        systemTap ? systemBlocked : typingOnly
     }
 }
 
@@ -91,9 +112,90 @@ public struct PresentationSession: Equatable, Codable, Sendable {
     }
 }
 
+public enum DockWrite: Equatable, Sendable {
+    case autohide(Bool)
+    case createDesktop(Bool)
+}
+
+public enum PresentationAction: Equatable, Sendable {
+    /// Persist the session before any Dock write.
+    case persist(PresentationSession)
+    case write([DockWrite])
+}
+
+public protocol DockSettingsAdapter: AnyObject {
+    func read() -> PresentationSettings
+    func write(_ changes: [DockWrite])
+}
+
+public protocol PresentationStoring: AnyObject {
+    func loadSession() -> PresentationSession?
+    func saveSession(_ session: PresentationSession)
+}
+
+public enum PresentationSequence {
+    /// Snapshot first, then hide the Dock for every app by turning auto-hide on.
+    public static func turnOn(current: PresentationSettings, existing: PresentationSession?, presentationOptionsRaw: UInt) -> [PresentationAction] {
+        let session = PresentationMode.turnOn(current: current, existing: existing, presentationOptionsRaw: presentationOptionsRaw)
+        if let existing, existing.applied {
+            return [.persist(session)]
+        }
+        var changes: [DockWrite] = [.autohide(true)]
+        if current.finderCreateDesktop {
+            changes.append(.createDesktop(false))
+        }
+        return [.persist(session), .write(changes)]
+    }
+
+    /// Restore only the snapshotted Dock and desktop values.
+    public static func turnOff(session: PresentationSession) -> [PresentationAction] {
+        let finished = PresentationMode.turnOff(session)
+        let changes: [DockWrite] = [
+            .autohide(session.saved.dockAutohide),
+            .createDesktop(session.saved.finderCreateDesktop)
+        ]
+        return [.persist(finished), .write(changes)]
+    }
+
+    public static func recover(_ session: PresentationSession?) -> [PresentationAction] {
+        guard let session, PresentationMode.needsRecovery(session) else { return [] }
+        return turnOff(session: session)
+    }
+}
+
+public enum PresentationDriver {
+    public static func turnOn(dock: DockSettingsAdapter, store: PresentationStoring, presentationOptionsRaw: UInt) {
+        let actions = PresentationSequence.turnOn(
+            current: dock.read(),
+            existing: store.loadSession(),
+            presentationOptionsRaw: presentationOptionsRaw
+        )
+        apply(actions, dock: dock, store: store)
+    }
+
+    public static func turnOff(dock: DockSettingsAdapter, store: PresentationStoring) {
+        guard let session = store.loadSession(), session.applied else { return }
+        apply(PresentationSequence.turnOff(session: session), dock: dock, store: store)
+    }
+
+    public static func recover(dock: DockSettingsAdapter, store: PresentationStoring) {
+        apply(PresentationSequence.recover(store.loadSession()), dock: dock, store: store)
+    }
+
+    private static func apply(_ actions: [PresentationAction], dock: DockSettingsAdapter, store: PresentationStoring) {
+        for action in actions {
+            switch action {
+            case .persist(let session):
+                store.saveSession(session)
+            case .write(let changes):
+                dock.write(changes)
+            }
+        }
+    }
+}
+
 public enum PresentationMode {
-    /// Hides the Dock with a process presentation option, not by rewriting auto-hide.
-    /// The saved auto-hide value is what turn-off writes back.
+    /// Saves the Dock and desktop values, then the app turns auto-hide on system-wide.
     public static func turnOn(current: PresentationSettings, existing: PresentationSession?, presentationOptionsRaw: UInt) -> PresentationSession {
         if let existing, existing.applied { return existing }
         return PresentationSession(applied: true, saved: current, presentationOptionsRaw: presentationOptionsRaw)
@@ -150,6 +252,29 @@ public enum YTDLPResolver {
 public enum YTDLPInstallDecision: Equatable, Sendable {
     case install
     case rejectAndDelete
+}
+
+public enum YTDLPUpdate: Equatable, Sendable {
+    case install
+    case upToDate(String)
+
+    public static func decide(installedVersion: String?, releaseTag: String) -> YTDLPUpdate {
+        let tag = normalize(releaseTag)
+        guard !tag.isEmpty else { return .install }
+        guard let installedVersion else { return .install }
+        let installed = normalize(installedVersion)
+        guard !installed.isEmpty else { return .install }
+        if installed == tag { return .upToDate(installed) }
+        return .install
+    }
+
+    public static func normalize(_ raw: String) -> String {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.count > 1, text.first == "v" || text.first == "V", text.dropFirst().first?.isNumber == true {
+            text.removeFirst()
+        }
+        return text
+    }
 }
 
 public enum YTDLPSums {

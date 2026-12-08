@@ -98,7 +98,20 @@ enum SelfTest {
     @MainActor
     static func runOne(directory: String, toolID: String) async -> Int {
         let root = URL(fileURLWithPath: directory, isDirectory: true)
-        let fixtures = FixtureSet.load(from: root.appendingPathComponent("fixtures", isDirectory: true))
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let fixtureFolder = root.appendingPathComponent("fixtures", isDirectory: true)
+        let fixtures: FixtureSet
+        if FileManager.default.fileExists(atPath: fixtureFolder.appendingPathComponent("photo.png").path) {
+            fixtures = FixtureSet.load(from: fixtureFolder)
+        } else {
+            do {
+                fixtures = try await FixtureSet.make(in: fixtureFolder)
+            } catch {
+                let line = "SELFTEST \(toolID) FAIL fixtures \(error.localizedDescription)"
+                try? line.write(to: root.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
+                return 1
+            }
+        }
         guard let tool = ToolRegistry.all.first(where: { $0.id.rawValue == toolID }) else {
             let line = "SELFTEST \(toolID) FAIL unknown tool"
             try? line.write(to: root.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
@@ -272,7 +285,7 @@ enum SelfTest {
         case .networkSpeed:
             return "uses the network"
         case .presentationMode:
-            return "hides the desktop and the Dock"
+            return nil
         case .resetPermissions:
             return "resets system privacy permissions"
         default:
@@ -588,6 +601,8 @@ enum SelfTest {
             let keeper = AwakeKeeper()
             keeper.start(minutes: 1)
             keeper.stop()
+        case .presentationMode:
+            try PresentationController.verifyRoundTrip()
         case .ejectDisks:
             _ = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsInternalKey], options: []) ?? []
         case .loginItems:
