@@ -27,6 +27,16 @@ final class QRPreviewTests: XCTestCase {
         XCTAssertNil(model.payload)
     }
 
+    func testExportScaleReaches512OnAModuleGrid() {
+        let modules = 35
+        let factor = QRExport.factor(moduleCountIncludingQuietZone: modules)
+        let pixels = modules * factor
+        XCTAssertGreaterThanOrEqual(pixels, 512)
+        XCTAssertEqual(pixels % modules, 0)
+        XCTAssertEqual(factor, 15)
+        XCTAssertLessThan((factor - 1) * modules, 512)
+    }
+
     func testQRFramesDoNotIntersect() {
         let frames = QRLayout.frames(contentWidth: 664)
         XCTAssertTrue(QRLayout.isSeparated(frames))
