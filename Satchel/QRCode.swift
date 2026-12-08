@@ -355,6 +355,7 @@ enum QRShotter {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.isOpaque = true
         window.appearance = named
         let previousAppearance = NSAppearance.current
@@ -382,7 +383,7 @@ enum QRShotter {
                 }
             } catch {
                 QRFrames.onReady = nil
-                window.close()
+                release(window, host)
                 throw error
             }
             QRFrames.onReady = nil
@@ -391,16 +392,23 @@ enum QRShotter {
             host.displayIfNeeded()
         }
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
-            window.close()
+            release(window, host)
             throw ToolError(message: "Could not render \(url.lastPathComponent).")
         }
         host.cacheDisplay(in: host.bounds, to: rep)
         guard let encoded = rep.representation(using: .png, properties: [:]) else {
-            window.close()
+            release(window, host)
             throw ToolError(message: "Could not encode \(url.lastPathComponent).")
         }
         try encoded.write(to: url)
-        window.close()
+        release(window, host)
+    }
+
+    private static func release(_ window: NSWindow, _ host: NSView) {
+        QRFrames.onReady = nil
+        window.contentView = nil
+        host.removeFromSuperview()
+        window.orderOut(nil)
     }
 }
 
@@ -413,7 +421,9 @@ private final class FrameGate: @unchecked Sendable {
         lock.lock()
         if finished {
             lock.unlock()
-            continuation.resume()
+            DispatchQueue.main.async {
+                continuation.resume()
+            }
             return
         }
         self.continuation = continuation
@@ -438,6 +448,9 @@ private final class FrameGate: @unchecked Sendable {
         let continuation = self.continuation
         self.continuation = nil
         lock.unlock()
-        continuation?.resume(with: result)
+        guard let continuation else { return }
+        DispatchQueue.main.async {
+            continuation.resume(with: result)
+        }
     }
 }
