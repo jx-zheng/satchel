@@ -68,14 +68,20 @@ enum PresentationController {
 
     private static func writeDock(_ saved: PresentationSettings) {
         let flag = saved.dockAutohide ? "true" : "false"
-        let script = "tell application \"System Events\" to set autohide of dock preferences to \(flag)"
-        let told = Commands.run("/usr/bin/osascript", ["-e", script])
-        if told.status != 0 {
-            _ = Commands.run("/usr/bin/defaults", ["write", "com.apple.dock", "autohide", "-bool", flag])
+        var lines = ["tell application \"System Events\" to tell dock preferences", "set autohide to \(flag)"]
+        if let delay = saved.dockAutohideDelay {
+            lines.append("set autohide delay to \(delay)")
         }
+        lines.append("end tell")
+        let told = Commands.run("/usr/bin/osascript", ["-e", lines.joined(separator: "\n")])
+        if told.status == 0 { return }
+        _ = Commands.run("/usr/bin/defaults", ["write", "com.apple.dock", "autohide", "-bool", flag])
         if let delay = saved.dockAutohideDelay {
             _ = Commands.run("/usr/bin/defaults", ["write", "com.apple.dock", "autohide-delay", "-float", String(delay)])
         }
+        // The plist can already say autohide is on while the Dock process still shows.
+        // Restart it only when System Events could not update the running Dock.
+        _ = Commands.run("/usr/bin/killall", ["Dock"])
     }
 
     private static func writeFinderDesktop(_ shown: Bool) {

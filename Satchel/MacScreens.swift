@@ -606,6 +606,7 @@ final class KeyboardCover {
     private var timeout: DispatchWorkItem?
     private var tap: CFMachPort?
     private var tapSource: CFRunLoopSource?
+    private var escapeCheck: DispatchWorkItem?
     private let doneTarget = CoverDoneTarget()
 
     @discardableResult
@@ -665,9 +666,8 @@ final class KeyboardCover {
         case .flagsChanged: kind = .flagsChanged
         default: kind = .other
         }
-        let decision = exit.decide(kind, now: Date())
-        if decision == .leave { hide() }
-        return decision == .pass ? event : nil
+        note(kind)
+        return Self.swallows(kind) ? nil : event
     }
 
     fileprivate func handleTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
@@ -676,12 +676,36 @@ final class KeyboardCover {
             return Unmanaged.passUnretained(event)
         }
         let kind = coverEvent(type: type, event: event)
-        let decision = exit.decide(kind, now: Date())
-        if decision == .leave {
-            DispatchQueue.main.async { [weak self] in self?.hide() }
-            return nil
+        DispatchQueue.main.async { [weak self] in self?.note(kind) }
+        return Self.swallows(kind) ? nil : Unmanaged.passUnretained(event)
+    }
+
+    private static func swallows(_ kind: CoverEvent) -> Bool {
+        switch kind {
+        case .keyDown, .keyUp, .flagsChanged:
+            return true
+        case .systemDefined(let subtype, let data1):
+            return CoverExit.systemKey(subtype: subtype, data1: data1).blocks
+        case .other:
+            return false
         }
-        return decision == .block ? nil : Unmanaged.passUnretained(event)
+    }
+
+    private func note(_ kind: CoverEvent) {
+        let decision = exit.decide(kind, now: Date())
+        if case .keyUp(CoverExit.escapeKey) = kind {
+            escapeCheck?.cancel()
+            escapeCheck = nil
+        } else if case .keyDown(CoverExit.escapeKey) = kind, exit.escapeDownSince != nil {
+            escapeCheck?.cancel()
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, let since = self.exit.escapeDownSince else { return }
+                if Date().timeIntervalSince(since) > CoverExit.escapeHold { self.hide() }
+            }
+            escapeCheck = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + CoverExit.escapeHold + 0.05, execute: work)
+        }
+        if decision == .leave { hide() }
     }
 
     private func coverEvent(type: CGEventType, event: CGEvent) -> CoverEvent {
@@ -768,6 +792,8 @@ final class KeyboardCover {
     func hide() {
         timeout?.cancel()
         timeout = nil
+        escapeCheck?.cancel()
+        escapeCheck = nil
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
         if let source = tapSource {
