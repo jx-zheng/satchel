@@ -648,14 +648,17 @@ final class KeyboardCover {
         stateLock.lock()
         exit = CoverExit(activeSince: Date())
         stateLock.unlock()
-        let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: true)
         panel.level = .screenSaver
         panel.backgroundColor = NSColor.black.withAlphaComponent(0.92)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.appearance = NSApp.effectiveAppearance
         panel.contentView = coverContent(size: screen.frame.size, appearance: NSApp.effectiveAppearance)
-        panel.makeKeyAndOrderFront(nil)
         self.panel = panel
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let self, let panel, self.panel === panel else { return }
+            panel.makeKeyAndOrderFront(nil)
+        }
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
             self.handleLocal(event)
         }
