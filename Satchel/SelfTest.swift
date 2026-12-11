@@ -120,6 +120,11 @@ enum SelfTest {
         if tool.id == .excelToPDF || tool.id == .markdownToPDF || tool.id == .webPageToPDF {
             await Task.yield()
             await WebPDFSession.shared.prewarm()
+        } else if tool.id == .cleanKeyboard {
+            _ = NSScreen.main
+            _ = NSApp.effectiveAppearance
+            _ = NSButton(title: "", target: nil, action: nil)
+            await Task.yield()
         }
         let watch = StallWatch()
         watch.start()
