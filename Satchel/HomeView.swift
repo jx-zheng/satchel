@@ -36,10 +36,10 @@ struct HomeView: View {
             Text("Satchel")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(Palette.accent)
-            Text("What do you want to finish?")
+            Text("102 tools on this Mac.")
                 .font(.system(size: 34, weight: .semibold, design: .default))
                 .fixedSize(horizontal: false, vertical: true)
-            Text("Video, sound, pictures, documents, and the small chores that pile up. The files stay here.")
+            Text("Video, sound, pictures, documents, and file chores on this Mac. Nothing leaves the machine.")
                 .font(.title3)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -65,7 +65,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 8) {
             sectionTitle("Continue", detail: ids.isEmpty ? "Nothing opened yet" : nil)
             if ids.isEmpty {
-                Text("Tools you open will line up here.")
+                Text("Opened tools are listed in this row.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             } else {

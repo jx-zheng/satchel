@@ -1,4 +1,6 @@
 import AppKit
+import ApplicationServices
+import CoreGraphics
 import CoreImage
 import CoreWLAN
 import IOKit
@@ -130,7 +132,7 @@ private struct BatteryTool: View {
 enum BatteryReader {
     static func read() -> [String] {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSmartBattery"))
-        guard service != 0 else { return ["No internal battery was found. Desktop Macs often have none."] }
+        guard service != 0 else { return ["No internal battery was found."] }
         defer { IOObjectRelease(service) }
         var properties: Unmanaged<CFMutableDictionary>?
         guard IORegistryEntryCreateCFProperties(service, &properties, kCFAllocatorDefault, 0) == KERN_SUCCESS,
@@ -279,12 +281,17 @@ private struct ClipboardTool: View {
 }
 
 private struct StorageTool: View {
+    @StateObject private var permission = PermissionCoordinator(tool: .storageExplorer)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var rows: [(String, URL, Int64)] = []
     @State private var message = ""
     @State private var pending: URL?
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.storageExplorer)) {
-            PrimaryButton(title: "Scan common space hogs", enabled: true) { scan() }
+            PrimaryButton(title: "Scan large home folders", enabled: true) { scan() }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             ForEach(rows, id: \.1.path) { row in
                 HStack {
                     VStack(alignment: .leading) {
@@ -308,7 +315,11 @@ private struct StorageTool: View {
                         try FileManager.default.trashItem(at: pending, resultingItemURL: nil)
                         message = "Moved to the Trash."
                         rows.removeAll { $0.1 == pending }
-                    } catch { message = error.localizedDescription }
+                    } catch {
+                        if !permission.handleError(error, targetURL: pending, retry: { scan() }) {
+                            message = error.localizedDescription
+                        }
+                    }
                 }
                 pending = nil
             }
@@ -317,56 +328,90 @@ private struct StorageTool: View {
     }
 
     private func scan() {
-        let start = Date()
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        let paths: [(String, String)] = [
-            ("Xcode DerivedData", "Library/Developer/Xcode/DerivedData"),
-            ("iOS Simulators", "Library/Developer/CoreSimulator"),
-            ("Xcode archives", "Library/Developer/Xcode/Archives"),
-            ("Device support", "Library/Developer/Xcode/iOS DeviceSupport"),
-            ("Caches", "Library/Caches"),
-            ("Logs", "Library/Logs"),
-            ("iPhone backups", "Library/Application Support/MobileSync/Backup"),
-            ("Downloads", "Downloads")
-        ]
-        rows = paths.compactMap { label, relative in
-            let url = home.appendingPathComponent(relative)
-            guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-            return (label, url, FileSize.directory(url))
-        }.sorted { $0.2 > $1.2 }
-        SatchelLog.toolRun(id: ToolID.storageExplorer.rawValue, inputs: rows.count, outcome: "ok", seconds: RunLog.stamp(start))
+        Task {
+            guard await permission.ensure(.fullDiskAccess, retry: { scan() }) else {
+                message = ""
+                return
+            }
+            let start = Date()
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            let paths: [(String, String)] = [
+                ("Xcode DerivedData", "Library/Developer/Xcode/DerivedData"),
+                ("iOS Simulators", "Library/Developer/CoreSimulator"),
+                ("Xcode archives", "Library/Developer/Xcode/Archives"),
+                ("Device support", "Library/Developer/Xcode/iOS DeviceSupport"),
+                ("Caches", "Library/Caches"),
+                ("Logs", "Library/Logs"),
+                ("iPhone backups", "Library/Application Support/MobileSync/Backup"),
+                ("Downloads", "Downloads")
+            ]
+            var denied: (PermissionKind, URL)?
+            var collected: [(String, URL, Int64)] = []
+            for (label, relative) in paths {
+                let url = home.appendingPathComponent(relative)
+                guard FileManager.default.fileExists(atPath: url.path) else { continue }
+                do {
+                    _ = try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+                    collected.append((label, url, FileSize.directory(url)))
+                } catch {
+                    if let kind = PermissionClassifier.classify(error: error, targetURL: url) {
+                        denied = (kind, url)
+                    }
+                }
+            }
+            if let denied {
+                permission.presentDenied(denied.0, retry: { scan() })
+                if collected.isEmpty { return }
+            }
+            rows = collected.sorted { $0.2 > $1.2 }
+            SatchelLog.toolRun(id: ToolID.storageExplorer.rawValue, inputs: rows.count, outcome: "ok", seconds: RunLog.stamp(start))
+        }
     }
 }
 
 private struct WiFiTool: View {
+    @StateObject private var permission = PermissionCoordinator(tool: .wifiPassword)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var message = "Looks up the current network, then asks the keychain for its saved password."
-    @State private var qr: NSImage?
+    @State private var code: String?
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.wifiPassword)) {
-            Text(message).textSelection(.enabled)
-            if let qr { Image(nsImage: qr).interpolation(.none).frame(width: 160, height: 160) }
-            PrimaryButton(title: "Show password", enabled: true) { load() }
+            WiFiCodeSample(detail: message, code: code) { load() }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
         }
     }
 
     private func load() {
-        let start = Date()
-        let ssid = CWWiFiClient.shared().interface()?.ssid()
-            ?? parseSSID(Commands.run("/usr/sbin/networksetup", ["-getairportnetwork", "en0"]).output)
-        guard let ssid, !ssid.isEmpty else {
-            message = "Could not read the Wi-Fi name. Location permission lets macOS share it."
-            return
+        Task {
+            guard await permission.ensure(.location, retry: { load() }) else {
+                return
+            }
+            let start = Date()
+            let ssid = CWWiFiClient.shared().interface()?.ssid()
+                ?? parseSSID(Commands.run("/usr/sbin/networksetup", ["-getairportnetwork", "en0"]).output)
+            guard let ssid, !ssid.isEmpty else {
+                message = "No Wi-Fi network is connected, or Wi-Fi is turned off."
+                return
+            }
+            let result = await Task.detached(priority: .userInitiated) {
+                Commands.run("/usr/bin/security", ["find-generic-password", "-D", "AirPort network password", "-a", ssid, "-w"])
+            }.value
+            if result.status != 0 {
+                if PermissionClassifier.isKeychainDenied(status: result.status, output: result.output) {
+                    permission.presentDenied(.keychain, retry: { load() })
+                } else {
+                    message = "Network: \(ssid)\nThe password was not found, or the keychain prompt was cancelled.\n\(result.output)"
+                }
+                SatchelLog.toolRun(id: ToolID.wifiPassword.rawValue, inputs: 1, outcome: "failed", seconds: RunLog.stamp(start))
+                return
+            }
+            let password = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
+            message = "Network: \(ssid)\nPassword: \(password)"
+            code = "WIFI:T:WPA;S:\(ssid);P:\(password);;"
+            SatchelLog.toolRun(id: ToolID.wifiPassword.rawValue, inputs: 1, outcome: "ok", seconds: RunLog.stamp(start))
         }
-        let result = Commands.run("/usr/bin/security", ["find-generic-password", "-D", "AirPort network password", "-a", ssid, "-w"])
-        if result.status != 0 {
-            message = "Network: \(ssid)\nThe password was not found, or the keychain prompt was cancelled.\n\(result.output)"
-            SatchelLog.toolRun(id: ToolID.wifiPassword.rawValue, inputs: 1, outcome: "failed", seconds: RunLog.stamp(start))
-            return
-        }
-        let password = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        message = "Network: \(ssid)\nPassword: \(password)"
-        qr = qrImage("WIFI:T:WPA;S:\(ssid);P:\(password);;")
-        SatchelLog.toolRun(id: ToolID.wifiPassword.rawValue, inputs: 1, outcome: "ok", seconds: RunLog.stamp(start))
     }
 
     private func parseSSID(_ text: String) -> String? {
@@ -375,18 +420,33 @@ private struct WiFiTool: View {
         return name.isEmpty ? nil : name
     }
 
-    private func qrImage(_ text: String) -> NSImage? {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
-        filter.setValue(Data(text.utf8), forKey: "inputMessage")
-        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 10, y: 10)) else { return nil }
-        let context = CIContext()
-        let extent = output.extent.integral
-        guard let cg = context.createCGImage(output, from: extent) else { return nil }
-        return NSImage(cgImage: cg, size: NSSize(width: extent.width, height: extent.height))
+}
+
+struct WiFiCodeSample: View {
+    var detail: String
+    var code: String?
+    var onShow: () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: CGFloat(QRLayout.spacing)) {
+            Text(detail)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+            if let code, let picture = QRCodeImage.picture(text: code, maxPoints: CGFloat(QRLayout.previewMax), screenScale: NSScreen.main?.backingScaleFactor ?? 2) {
+                QRCodeView(picture: picture, accessibilityText: code)
+            }
+            HStack(spacing: 12) {
+                Spacer(minLength: 0)
+                PrimaryButton(title: "Show password", enabled: true, registersRun: false, action: onShow)
+                Spacer(minLength: 0)
+            }
+        }
     }
 }
 
 private struct UninstallTool: View {
+    @StateObject private var permission = PermissionCoordinator(tool: .uninstallApp)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var app: URL?
     @State private var extras: [URL] = []
     @State private var message = ""
@@ -394,6 +454,9 @@ private struct UninstallTool: View {
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.uninstallApp)) {
             PrimaryButton(title: "Choose an app", enabled: true) { choose() }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             if let app { Text(app.path).font(.system(size: 12)) }
             ForEach(extras, id: \.path) { Text($0.path).font(.system(size: 11)).lineLimit(1) }
             PrimaryButton(title: "Move to Trash", enabled: app != nil) { confirm = true }
@@ -406,21 +469,26 @@ private struct UninstallTool: View {
     }
 
     private func choose() {
-        let panel = NSOpenPanel()
-        panel.allowedContentTypes = MediaTypes.apps
-        panel.canChooseDirectories = false
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        if url.lastPathComponent == "Satchel.app" {
-            message = "Satchel will not uninstall itself."
-            return
+        Task {
+            guard await permission.ensure(.fullDiskAccess, retry: { choose() }) else {
+                return
+            }
+            let panel = NSOpenPanel()
+            panel.allowedContentTypes = MediaTypes.apps
+            panel.canChooseDirectories = false
+            guard panel.runModal() == .OK, let url = panel.url else { return }
+            if url.lastPathComponent == "Satchel.app" {
+                message = "Satchel will not uninstall itself."
+                return
+            }
+            if url.path.hasPrefix("/System") {
+                message = "System apps are left alone."
+                return
+            }
+            app = url
+            let bundle = Bundle(url: url)?.bundleIdentifier
+            extras = related(bundle: bundle, name: url.deletingPathExtension().lastPathComponent)
         }
-        if url.path.hasPrefix("/System") {
-            message = "System apps are left alone."
-            return
-        }
-        app = url
-        let bundle = Bundle(url: url)?.bundleIdentifier
-        extras = related(bundle: bundle, name: url.deletingPathExtension().lastPathComponent)
     }
 
     private func related(bundle: String?, name: String) -> [URL] {
@@ -429,11 +497,21 @@ private struct UninstallTool: View {
         var found: [URL] = []
         for root in roots {
             let folder = home.appendingPathComponent(root)
-            guard let items = try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil) else { continue }
-            for item in items {
-                let itemName = item.lastPathComponent
-                if let bundle, itemName.contains(bundle) { found.append(item) }
-                else if itemName == name || itemName == "\(name).plist" { found.append(item) }
+            guard FileManager.default.fileExists(atPath: folder.path) else { continue }
+            do {
+                let items = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                for item in items {
+                    let itemName = item.lastPathComponent
+                    if let bundle, itemName.contains(bundle) { found.append(item) }
+                    else if itemName == name || itemName == "\(name).plist" { found.append(item) }
+                }
+            } catch {
+                _ = permission.handleError(error, targetURL: folder, retry: {
+                    if let app {
+                        let b = Bundle(url: app)?.bundleIdentifier
+                        extras = related(bundle: b, name: app.deletingPathExtension().lastPathComponent)
+                    }
+                })
             }
         }
         return found
@@ -446,7 +524,12 @@ private struct UninstallTool: View {
             do {
                 try FileManager.default.trashItem(at: url, resultingItemURL: nil)
                 count += 1
-            } catch { message = error.localizedDescription }
+            } catch {
+                if !permission.handleError(error, targetURL: url, retry: { trash() }) {
+                    message = error.localizedDescription
+                }
+                return
+            }
         }
         message = "Moved \(count) items to the Trash."
         SatchelLog.toolRun(id: ToolID.uninstallApp.rawValue, inputs: count, outcome: "ok", seconds: "0s")
@@ -455,96 +538,364 @@ private struct UninstallTool: View {
     }
 }
 
+struct PresentationPreview: View {
+    var on: Bool
+    var body: some View {
+        ToolPage(tool: ToolRegistry.definition(.presentationMode)) {
+            Toggle("Presentation mode", isOn: .constant(on))
+            Text(on ? PresentationController.onMessage : PresentationController.offMessage)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 private struct PresentationTool: View {
     @State private var on = false
-    @State private var message = "Hides desktop icons, hides the Dock, and keeps the Mac awake until you turn it off."
+    @State private var message = PresentationController.offMessage
     @StateObject private var keeper = AwakeKeeper()
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.presentationMode)) {
             Toggle("Presentation mode", isOn: $on)
                 .onChange(of: on) { _, value in apply(value) }
-            Text(message).font(.system(size: 12)).foregroundStyle(.secondary)
+            Text(message).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .onDisappear { if on { apply(false) } }
     }
 
     private func apply(_ enabled: Bool) {
-        _ = Commands.run("/usr/bin/defaults", ["write", "com.apple.finder", "CreateDesktop", "-bool", enabled ? "false" : "true"])
-        _ = Commands.run("/usr/bin/defaults", ["write", "com.apple.dock", "autohide", "-bool", enabled ? "true" : "false"])
-        _ = Commands.run("/usr/bin/killall", ["Finder"])
-        _ = Commands.run("/usr/bin/killall", ["Dock"])
-        if enabled { keeper.start(minutes: nil) } else { keeper.stop() }
-        message = enabled ? "Desktop icons and the Dock are hidden. Turn this off to put them back." : "Restored."
+        if enabled {
+            PresentationController.turnOn()
+            keeper.start(minutes: nil)
+            message = PresentationController.onMessage
+        } else {
+            PresentationController.turnOff()
+            keeper.stop()
+            message = PresentationController.offMessage
+        }
         SatchelLog.toolRun(id: ToolID.presentationMode.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
     }
 }
 
-private struct CleanKeyboardTool: View {
-    @State private var message = "The overlay swallows keys in Satchel. Hold Escape to leave, or use the button."
+struct CleanKeyboardTool: View {
+    var systemTap: Bool? = nil
+    @State private var trusted = false
+
     var body: some View {
+        let tap = systemTap ?? trusted
         ToolPage(tool: ToolRegistry.definition(.cleanKeyboard)) {
-            Text(message)
+            Text(CoverLimits.modeLine(systemTap: tap))
+                .font(.body.weight(.semibold))
+            if !tap {
+                Button("Open Accessibility") {
+                    if let url = URL(string: PermissionKind.accessibility.settingsURLString) {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+            Text("These still work while the cover is up:")
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(CoverLimits.blockedAnyway, id: \.self) { line in
+                    Text(line)
+                }
+            }
+            .font(.callout)
+            .foregroundStyle(.secondary)
+            Text("Hold Escape, click Done, or wait 3 minutes. The mouse is not blocked.")
+                .font(.callout)
+                .foregroundStyle(.secondary)
             PrimaryButton(title: "Start cleaning", enabled: true) {
-                KeyboardCover.shared.show()
+                let blocked = KeyboardCover.shared.show { tapActive in
+                    trusted = tapActive
+                }
+                if !blocked { trusted = false }
                 SatchelLog.toolRun(id: ToolID.cleanKeyboard.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
+            }
+        }
+        .onAppear {
+            if systemTap == nil {
+                trusted = AXIsProcessTrusted()
             }
         }
     }
 }
 
+private func keyboardCoverTap(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent, refcon: UnsafeMutableRawPointer?) -> Unmanaged<CGEvent>? {
+    guard let refcon else { return Unmanaged.passUnretained(event) }
+    let cover = Unmanaged<KeyboardCover>.fromOpaque(refcon).takeUnretainedValue()
+    return cover.handleTap(type: type, event: event)
+}
+
 final class KeyboardCover {
     static let shared = KeyboardCover()
+    static let hint = "Wipe the keys. Hold Escape, click Done, or wait 3 minutes."
     private var panel: NSPanel?
     private var monitor: Any?
-    private var escSince: Date?
+    private var exit = CoverExit(activeSince: Date())
+    private var tap: CFMachPort?
+    private var tapSource: CFRunLoopSource?
+    private let clockQueue = DispatchQueue(label: "satchel.cover.clock")
+    private var timeoutSource: DispatchSourceTimer?
+    private var escapeSource: DispatchSourceTimer?
+    private let stateLock = NSLock()
+    private let doneTarget = CoverDoneTarget()
 
     @discardableResult
-    func show() -> Bool {
+    func show(onTapReady: ((Bool) -> Void)? = nil) -> Bool {
         guard let screen = NSScreen.main else { return false }
-        let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        hide()
+        stateLock.lock()
+        exit = CoverExit(activeSince: Date())
+        stateLock.unlock()
+        let panel = NSPanel(contentRect: screen.frame, styleMask: [.borderless], backing: .buffered, defer: true)
         panel.level = .screenSaver
         panel.backgroundColor = NSColor.black.withAlphaComponent(0.92)
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        let host = NSHostingView(rootView: CleanOverlay { self.hide() })
-        panel.contentView = host
-        panel.makeKeyAndOrderFront(nil)
+        panel.appearance = NSApp.effectiveAppearance
+        panel.contentView = coverContent(size: screen.frame.size, appearance: NSApp.effectiveAppearance)
         self.panel = panel
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { event in
-            if event.keyCode == 53 {
-                if event.type == .keyDown {
-                    if self.escSince == nil { self.escSince = Date() }
-                    if let since = self.escSince, Date().timeIntervalSince(since) > 1.1 { self.hide() }
-                } else {
-                    self.escSince = nil
-                }
-            }
-            return nil
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let self, let panel, self.panel === panel else { return }
+            panel.makeKeyAndOrderFront(nil)
         }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
+            self.handleLocal(event)
+        }
+        installTap(for: panel, onReady: onTapReady)
+        armClock()
         return true
     }
 
+    private func armClock() {
+        timeoutSource?.cancel()
+        let source = DispatchSource.makeTimerSource(queue: clockQueue)
+        source.schedule(deadline: .now() + CoverExit.timeout, repeating: .never)
+        source.setEventHandler { [weak self] in
+            self?.releaseIfNeeded()
+        }
+        source.resume()
+        timeoutSource = source
+    }
+
+    private func armEscapeClock() {
+        escapeSource?.cancel()
+        let source = DispatchSource.makeTimerSource(queue: clockQueue)
+        source.schedule(deadline: .now() + CoverExit.escapeHold + 0.05, repeating: .never)
+        source.setEventHandler { [weak self] in
+            self?.releaseIfNeeded()
+        }
+        source.resume()
+        escapeSource = source
+    }
+
+    private func releaseIfNeeded() {
+        let now = Date()
+        stateLock.lock()
+        let active = exit.activeSince
+        let escapeDown = exit.escapeDownSince
+        stateLock.unlock()
+        guard CoverExit.shouldRelease(activeSince: active, escapeDownSince: escapeDown, now: now) else { return }
+        disableTapFromAnyThread()
+        DispatchQueue.main.async { [weak self] in self?.hide() }
+    }
+
+    private func disableTapFromAnyThread() {
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+    }
+
+    func systemKeysPaused() -> Bool { tap != nil }
+
+    private func installTap(for panel: NSPanel, onReady: ((Bool) -> Void)?) {
+        func bit(_ raw: UInt32) -> CGEventMask { CGEventMask(1) << CGEventMask(raw) }
+        let mask = bit(CGEventType.keyDown.rawValue)
+            | bit(CGEventType.keyUp.rawValue)
+            | bit(CGEventType.flagsChanged.rawValue)
+            | bit(14)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        clockQueue.async { [weak self, weak panel] in
+            guard let self else { return }
+            guard let port = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: mask,
+                callback: keyboardCoverTap,
+                userInfo: refcon
+            ) else {
+                DispatchQueue.main.async { onReady?(false) }
+                return
+            }
+            DispatchQueue.main.async { [weak self, weak panel] in
+                guard let self, let panel, self.panel === panel else {
+                    CFMachPortInvalidate(port)
+                    return
+                }
+                if let monitor = self.monitor {
+                    NSEvent.removeMonitor(monitor)
+                    self.monitor = nil
+                }
+                self.tap = port
+                let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+                self.tapSource = source
+                CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+                CGEvent.tapEnable(tap: port, enable: true)
+                onReady?(true)
+            }
+        }
+    }
+
+    private func handleLocal(_ event: NSEvent) -> NSEvent? {
+        let kind: CoverEvent
+        switch event.type {
+        case .keyDown: kind = .keyDown(Int(event.keyCode))
+        case .keyUp: kind = .keyUp(Int(event.keyCode))
+        case .flagsChanged: kind = .flagsChanged
+        default: kind = .other
+        }
+        note(kind)
+        return Self.swallows(kind) ? nil : event
+    }
+
+    fileprivate func handleTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap { CGEvent.tapEnable(tap: tap, enable: true) }
+            return Unmanaged.passUnretained(event)
+        }
+        let kind = coverEvent(type: type, event: event)
+        DispatchQueue.main.async { [weak self] in self?.note(kind) }
+        return Self.swallows(kind) ? nil : Unmanaged.passUnretained(event)
+    }
+
+    private static func swallows(_ kind: CoverEvent) -> Bool {
+        switch kind {
+        case .keyDown, .keyUp, .flagsChanged:
+            return true
+        case .systemDefined(let subtype, let data1):
+            return CoverExit.systemKey(subtype: subtype, data1: data1).blocks
+        case .other:
+            return false
+        }
+    }
+
+    private func note(_ kind: CoverEvent) {
+        stateLock.lock()
+        let decision = exit.decide(kind, now: Date())
+        let holdingEscape = exit.escapeDownSince != nil
+        stateLock.unlock()
+        if case .keyUp(CoverExit.escapeKey) = kind {
+            escapeSource?.cancel()
+            escapeSource = nil
+        } else if case .keyDown(CoverExit.escapeKey) = kind, holdingEscape {
+            armEscapeClock()
+        }
+        if decision == .leave { hide() }
+    }
+
+    private func coverEvent(type: CGEventType, event: CGEvent) -> CoverEvent {
+        if type == .keyDown || type == .keyUp {
+            let code = Int(event.getIntegerValueField(.keyboardEventKeycode))
+            return type == .keyDown ? .keyDown(code) : .keyUp(code)
+        }
+        if type == .flagsChanged { return .flagsChanged }
+        if type.rawValue == 14, let ns = NSEvent(cgEvent: event), ns.type == .systemDefined {
+            return .systemDefined(subtype: Int(ns.subtype.rawValue), data1: Int64(ns.data1))
+        }
+        return .other
+    }
+
+    func writeSnapshot(to url: URL, size: NSSize, appearance: NSAppearance.Name) throws {
+        let named = NSAppearance(named: appearance)
+        let view = coverContent(size: size, appearance: named)
+        view.wantsLayer = true
+        view.layer?.backgroundColor = NSColor.black.withAlphaComponent(0.92).cgColor
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isOpaque = true
+        window.appearance = named
+        view.appearance = named
+        window.backgroundColor = NSColor.black.withAlphaComponent(0.92)
+        window.contentView = view
+        window.orderFrontRegardless()
+        view.layoutSubtreeIfNeeded()
+        let previousAppearance = NSAppearance.current
+        NSAppearance.current = named
+        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        view.layoutSubtreeIfNeeded()
+        view.displayIfNeeded()
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            NSAppearance.current = previousAppearance
+            window.close()
+            throw ToolError(message: "No bitmap for the keyboard cover.")
+        }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        NSAppearance.current = previousAppearance
+        guard let png = rep.representation(using: .png, properties: [:]) else {
+            window.close()
+            throw ToolError(message: "Could not encode the keyboard cover.")
+        }
+        try png.write(to: url)
+        window.close()
+    }
+
+    private func coverContent(size: NSSize, appearance: NSAppearance?) -> NSView {
+        let content = NSView(frame: NSRect(origin: .zero, size: size))
+        content.appearance = appearance
+        let title = NSTextField(labelWithString: "Keyboard paused")
+        title.font = .systemFont(ofSize: 36, weight: .bold)
+        title.textColor = .white
+        title.alignment = .center
+        title.appearance = appearance
+        let detail = NSTextField(labelWithString: KeyboardCover.hint)
+        detail.font = .systemFont(ofSize: 13)
+        detail.textColor = NSColor.white.withAlphaComponent(0.8)
+        detail.alignment = .center
+        detail.appearance = appearance
+        doneTarget.onPress = { [weak self] in self?.hide() }
+        let button = NSButton(title: "Done", target: doneTarget, action: #selector(CoverDoneTarget.press))
+        button.bezelStyle = .rounded
+        button.appearance = appearance
+        let stack = NSStackView(views: [title, detail, button])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 16
+        stack.appearance = appearance
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            stack.centerYAnchor.constraint(equalTo: content.centerYAnchor, constant: 1)
+        ])
+        return content
+    }
+
     func hide() {
+        timeoutSource?.cancel()
+        timeoutSource = nil
+        escapeSource?.cancel()
+        escapeSource = nil
+        disableTapFromAnyThread()
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
+        if let source = tapSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        }
+        tapSource = nil
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
+        tap = nil
         panel?.orderOut(nil)
         panel = nil
     }
 }
 
-private struct CleanOverlay: View {
-    var close: () -> Void
-    var body: some View {
-        VStack(spacing: 16) {
-            Text("Keyboard paused")
-                .font(.system(size: 36, weight: .bold))
-                .foregroundStyle(.white)
-            Text("Wipe the keys. Hold Escape, or click Done.")
-                .foregroundStyle(.white.opacity(0.8))
-            Button("Done", action: close)
-                .buttonStyle(.borderedProminent)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
+private final class CoverDoneTarget: NSObject {
+    var onPress: () -> Void = {}
+    @objc func press() { onPress() }
 }
 
 private struct DeadPixelTool: View {
@@ -599,6 +950,8 @@ final class DeadPixelCover: NSObject {
 }
 
 private struct EjectTool: View {
+    @StateObject private var permission = PermissionCoordinator(tool: .ejectDisks)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var names: [String] = []
     @State private var urls: [URL] = []
     @State private var message = ""
@@ -608,6 +961,9 @@ private struct EjectTool: View {
             PrimaryButton(title: "List removable disks", enabled: true) { refresh() }
             ForEach(names, id: \.self) { Text($0) }
             PrimaryButton(title: "Eject all", enabled: !urls.isEmpty) { confirm = true }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             Text(message).foregroundStyle(.secondary)
         }
         .confirmationDialog("Eject \(names.joined(separator: ", "))?", isPresented: $confirm) {
@@ -633,7 +989,13 @@ private struct EjectTool: View {
             do {
                 try NSWorkspace.shared.unmountAndEjectDevice(at: url)
                 ejected += 1
-            } catch { message = error.localizedDescription }
+            } catch {
+                if PermissionClassifier.isPermissionError(error) {
+                    permission.presentDenied(.removableVolumes, retry: { eject() })
+                    return
+                }
+                message = error.localizedDescription
+            }
         }
         message = "Ejected \(ejected)."
         SatchelLog.toolRun(id: ToolID.ejectDisks.rawValue, inputs: ejected, outcome: "ok", seconds: "0s")
@@ -642,17 +1004,26 @@ private struct EjectTool: View {
 }
 
 private struct LoginTool: View {
+    @StateObject private var permission = PermissionCoordinator(tool: .loginItems)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var files: [URL] = []
     @State private var pending: URL?
+    @State private var message = ""
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.loginItems)) {
             PrimaryButton(title: "Refresh", enabled: true) { load() }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             ForEach(files, id: \.path) { url in
                 HStack {
                     Text(url.deletingPathExtension().lastPathComponent).lineLimit(1)
                     Spacer()
                     Button("Trash") { pending = url }
                 }
+            }
+            if !message.isEmpty {
+                Text(message).font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Text("These are the property lists in your user LaunchAgents folder. Trashing one stops it from loading at login.")
                 .font(.system(size: 12))
@@ -662,8 +1033,14 @@ private struct LoginTool: View {
         .confirmationDialog("Move this launch agent to the Trash?", isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } })) {
             Button("Move to Trash", role: .destructive) {
                 if let pending {
-                    try? FileManager.default.trashItem(at: pending, resultingItemURL: nil)
-                    SatchelLog.toolRun(id: ToolID.loginItems.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
+                    do {
+                        try FileManager.default.trashItem(at: pending, resultingItemURL: nil)
+                        SatchelLog.toolRun(id: ToolID.loginItems.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
+                    } catch {
+                        if !permission.handleError(error, targetURL: pending, retry: { load() }) {
+                            message = error.localizedDescription
+                        }
+                    }
                 }
                 pending = nil
                 load()
@@ -674,11 +1051,26 @@ private struct LoginTool: View {
 
     private func load() {
         let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents")
-        files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil))?.filter { $0.pathExtension == "plist" } ?? []
+        guard FileManager.default.fileExists(atPath: folder.path) else {
+            files = []
+            return
+        }
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "plist" }
+            permission.clear()
+        } catch {
+            files = []
+            if !permission.handleError(error, targetURL: folder, retry: { load() }) {
+                message = error.localizedDescription
+            }
+        }
     }
 }
 
 private struct QuarantineTool: View {
+    @StateObject private var permission = PermissionCoordinator(tool: .fixDamaged)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var app: URL?
     @State private var info = ""
     @State private var confirm = false
@@ -687,6 +1079,9 @@ private struct QuarantineTool: View {
             PrimaryButton(title: "Choose an app", enabled: true) { choose() }
             Text(info).font(.system(size: 12, design: .monospaced)).textSelection(.enabled)
             PrimaryButton(title: "Clear quarantine", enabled: app != nil) { confirm = true }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
         }
         .confirmationDialog("Remove the quarantine flag so macOS will try to open this app?", isPresented: $confirm) {
             Button("Clear quarantine", role: .destructive) { clear() }
@@ -706,7 +1101,12 @@ private struct QuarantineTool: View {
     private func clear() {
         guard let app else { return }
         let result = Commands.run("/usr/bin/xattr", ["-d", "com.apple.quarantine", app.path])
-        info = result.status == 0 ? "Quarantine flag removed." : result.output
+        if result.status != 0 && (result.output.localizedCaseInsensitiveContains("operation not permitted") || result.output.localizedCaseInsensitiveContains("permission denied")) {
+            permission.presentDenied(.appManagement, retry: { clear() })
+            info = ""
+        } else {
+            info = result.status == 0 ? "Quarantine flag removed." : result.output
+        }
         SatchelLog.toolRun(id: ToolID.fixDamaged.rawValue, inputs: 1, outcome: result.status == 0 ? "ok" : "failed", seconds: "0s")
     }
 }

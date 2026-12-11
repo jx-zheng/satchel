@@ -5,6 +5,8 @@ import SatchelCore
 
 struct DownloadVideoTool: View {
     @Environment(\.satchelSnapshot) private var snapshot
+    @StateObject private var permission = PermissionCoordinator(tool: .downloadVideo)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var link = ""
     @State private var allowPageTool = true
     @State private var running = false
@@ -12,7 +14,16 @@ struct DownloadVideoTool: View {
     @State private var message = ""
     @State private var output: URL?
     @State private var failed = false
-    @State private var ytdlpNote = "Direct files and HLS playlists download on this Mac."
+    @State private var ytdlp = YTDLPSectionState.notInstalled
+    @State private var ytdlpTask: Task<Void, Never>?
+    private let frozenYTDLP: Bool
+
+    init(preview: YTDLPSectionState? = nil) {
+        frozenYTDLP = preview != nil
+        if let preview {
+            _ytdlp = State(initialValue: preview)
+        }
+    }
 
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.downloadVideo)) {
@@ -25,13 +36,16 @@ struct DownloadVideoTool: View {
                 .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Palette.accent.opacity(0.08)))
             TextField("https://…", text: $link)
                 .textFieldStyle(.roundedBorder)
-            Toggle("Use yt-dlp for a page, if you installed it", isOn: $allowPageTool)
-            Text(ytdlpNote)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            Toggle("Use yt-dlp for a page", isOn: $allowPageTool)
+            YTDLPSection(state: ytdlp, onInstall: { install() }, onUpdate: { install() }, onCancel: { cancelInstall() }, onChoice: { choice in
+                YTDLPInstaller.remember(choice)
+                ytdlp.choice = choice
+            })
             PrimaryButton(title: running ? "Downloading…" : "Download", enabled: link.contains("://") && !running) {
                 run()
+            }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
             }
             if running {
                 ProgressView(value: progress).progressViewStyle(.linear)
@@ -47,16 +61,70 @@ struct DownloadVideoTool: View {
             }
         }
         .onAppear {
-            guard !snapshot else { return }
-            DispatchQueue.global(qos: .utility).async {
-                let installed = VideoDownload.ytdlpBinary() != nil
-                DispatchQueue.main.async {
-                    ytdlpNote = installed
-                        ? "yt-dlp was found on this Mac and will be used only for page links."
-                        : "yt-dlp is not installed. Direct files and HLS playlists still download."
-                }
+            guard !snapshot, !frozenYTDLP else { return }
+            refreshYTDLP()
+        }
+    }
+
+    private func refreshYTDLP() {
+        ytdlp.checkingVersion = true
+        ytdlp.error = ""
+        DispatchQueue.global(qos: .utility).async {
+            let location = YTDLPInstaller.location()
+            let version = location.bundled.flatMap { YTDLPInstaller.version(of: $0) }
+            DispatchQueue.main.async {
+                ytdlp.checkingVersion = false
+                ytdlp.bundledPath = location.bundled
+                ytdlp.bundledVersion = version
+                ytdlp.systemPath = location.system
+                ytdlp.choice = location.choice
             }
         }
+    }
+
+    private func install() {
+        ytdlp.busy = true
+        ytdlp.fraction = nil
+        ytdlp.error = ""
+        ytdlp.upToDate = false
+        ytdlp.status = "Checking the latest release."
+        ytdlpTask = Task {
+            do {
+                let outcome = try await YTDLPInstaller.installOrUpdate { transfer in
+                    DispatchQueue.main.async {
+                        ytdlp.fraction = transfer.fraction
+                        ytdlp.status = transfer.note
+                    }
+                }
+                YTDLPInstaller.remember(.satchel)
+                ytdlp.busy = false
+                ytdlp.fraction = nil
+                switch outcome {
+                case .installed(let version):
+                    ytdlp.bundledVersion = version
+                    ytdlp.bundledPath = YTDLPInstaller.bundledURL().path
+                    ytdlp.upToDate = false
+                    ytdlp.status = "Installed \(version)."
+                case .upToDate(let version):
+                    ytdlp.bundledVersion = version
+                    ytdlp.upToDate = true
+                    ytdlp.status = "Up to date (\(version))"
+                }
+            } catch is CancellationError {
+                ytdlp.busy = false
+                ytdlp.fraction = nil
+                ytdlp.status = ""
+            } catch {
+                ytdlp.busy = false
+                ytdlp.fraction = nil
+                ytdlp.error = error.localizedDescription
+                ytdlp.status = ""
+            }
+        }
+    }
+
+    private func cancelInstall() {
+        ytdlpTask?.cancel()
     }
 
     private func run() {
@@ -67,20 +135,150 @@ struct DownloadVideoTool: View {
         progress = 0
         let current = link
         let pages = allowPageTool
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
         Task {
+            guard await permission.ensure(.downloadsFolder, retry: { run() }) else {
+                running = false
+                failed = false
+                message = ""
+                return
+            }
             do {
                 let folder = try Outputs.directory(in: .downloadsDirectory, subfolder: "Satchel")
                 let saved = try await VideoDownload.save(urlString: current, directory: folder, allowPageTool: pages) { value in
                     progress = value
                 }
+                permission.clear()
                 output = saved
                 message = "Saved \(saved.lastPathComponent)."
             } catch {
-                failed = true
-                message = error.localizedDescription
+                if permission.handleError(error, targetURL: downloads, retry: { run() }) {
+                    failed = false
+                    message = ""
+                } else {
+                    failed = true
+                    message = error.localizedDescription
+                }
             }
             running = false
         }
+    }
+}
+
+struct YTDLPSectionState: Equatable {
+    var bundledPath: String?
+    var bundledVersion: String?
+    var systemPath: String?
+    var choice: YTDLPChoice = .satchel
+    var checkingVersion = false
+    var busy = false
+    var fraction: Double?
+    var status = ""
+    var upToDate = false
+    var error = ""
+
+    static let notInstalled = YTDLPSectionState()
+
+    static func downloading(fraction: Double?) -> YTDLPSectionState {
+        var state = YTDLPSectionState()
+        state.busy = true
+        state.fraction = fraction
+        state.status = "Downloading."
+        return state
+    }
+
+    static func installed(version: String, upToDate: Bool = false) -> YTDLPSectionState {
+        var state = YTDLPSectionState()
+        state.bundledVersion = version
+        state.bundledPath = "~/Library/Application Support/Satchel/bin/yt-dlp"
+        state.upToDate = upToDate
+        if upToDate { state.status = "Up to date (\(version))" }
+        return state
+    }
+
+    static func systemDetected(path: String) -> YTDLPSectionState {
+        var state = YTDLPSectionState()
+        state.systemPath = path
+        state.choice = .system
+        return state
+    }
+}
+
+struct YTDLPSection: View {
+    var state: YTDLPSectionState
+    var onInstall: () -> Void = {}
+    var onUpdate: () -> Void = {}
+    var onCancel: () -> Void = {}
+    var onChoice: (YTDLPChoice) -> Void = { _ in }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if state.checkingVersion {
+                ProgressView()
+                    .progressViewStyle(.circular)
+                    .controlSize(.small)
+                Text("Checking the installed version.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if state.bundledVersion == nil && !state.busy {
+                Text("Satchel needs yt-dlp to download videos.")
+                    .font(.body.weight(.semibold))
+                Text("Downloads the official release from GitHub and checks it before use.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                PrimaryButton(title: "Install yt-dlp", enabled: true, registersRun: false, action: onInstall)
+            } else if let version = state.bundledVersion, !state.busy {
+                Text(state.upToDate ? "Up to date (\(version))" : "Version \(version)")
+                    .font(.body.weight(.semibold))
+                PrimaryButton(title: "Update yt-dlp", enabled: true, registersRun: false, action: onUpdate)
+            }
+            if let system = state.systemPath {
+                Text(state.bundledVersion == nil ? "A copy is already on this Mac." : "Another copy is on this Mac.")
+                    .font(.callout)
+                Picker("Which copy", selection: Binding(
+                    get: { state.choice },
+                    set: { onChoice($0) }
+                )) {
+                    Text("Use the copy on this Mac").tag(YTDLPChoice.system)
+                    Text("Use Satchel's copy").tag(YTDLPChoice.satchel)
+                }
+                .pickerStyle(.radioGroup)
+                Text(system)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            if state.busy {
+                if let fraction = state.fraction {
+                    ProgressView(value: fraction).progressViewStyle(.linear)
+                } else {
+                    ProgressView().progressViewStyle(.linear)
+                }
+                Text(state.status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button("Cancel", action: onCancel)
+            } else if !state.status.isEmpty && state.bundledVersion != nil && !state.upToDate {
+                Text(state.status)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            if !state.error.isEmpty {
+                Text(state.error)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                PrimaryButton(title: "Retry", enabled: true, registersRun: false, action: onInstall)
+            }
+            DisclosureGroup("Details") {
+                Text("The file comes from the yt-dlp releases on GitHub. Satchel checks the published checksum, saves it in Application Support, and clears the download quarantine so this Mac can run it. Nothing is fetched until you press Install or Update.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .font(.caption)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 

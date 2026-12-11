@@ -1,5 +1,4 @@
 import AppKit
-import CoreImage
 import SwiftUI
 import UniformTypeIdentifiers
 import Vision
@@ -20,53 +19,121 @@ struct FileToolScreen: View {
     }
 }
 
-private struct QRTool: View {
-    @State private var text = "https://"
-    @State private var image: NSImage?
+@MainActor
+final class QRPreviewStore: ObservableObject {
+    @Published var text: String
+    @Published private(set) var payload: QRPayload?
+    @Published private(set) var picture: QRPicture?
+    let model: QRPreviewModel
+    private let screenScale: CGFloat
+
+    init(text: String = "https://", screenScale: CGFloat? = nil) {
+        let model = QRPreviewModel(text: text)
+        self.model = model
+        self.text = model.text
+        self.payload = model.payload
+        self.screenScale = screenScale ?? NSScreen.main?.backingScaleFactor ?? 2
+        self.picture = model.payload.flatMap { QRCodeImage.picture(text: $0.text, maxPoints: CGFloat(QRLayout.previewMax), screenScale: self.screenScale) }
+        model.onPublish = { [weak self] value in
+            guard let self else { return }
+            self.payload = value
+            self.picture = value.flatMap {
+                QRCodeImage.picture(text: $0.text, maxPoints: CGFloat(QRLayout.previewMax), screenScale: self.screenScale)
+            }
+        }
+    }
+
+    func update(_ text: String, immediate: Bool) {
+        model.update(text, immediate: immediate)
+    }
+}
+
+struct QRTool: View {
+    @StateObject private var permission = PermissionCoordinator(tool: .qrCode)
+    @StateObject private var preview: QRPreviewStore
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var read = ""
     @State private var message = ""
+
+    init(text: String = "https://") {
+        _preview = StateObject(wrappedValue: QRPreviewStore(text: text))
+    }
+
     var body: some View {
         ToolPage(tool: ToolRegistry.definition(.qrCode)) {
-            TextField("Text or link", text: $text)
-            PrimaryButton(title: "Make QR code", enabled: !text.isEmpty) { generate() }
-            if let image {
-                Image(nsImage: image).interpolation(.none).frame(width: 180, height: 180)
-                PrimaryButton(title: "Save PNG", enabled: true) { save() }
+            VStack(alignment: .leading, spacing: CGFloat(QRLayout.spacing)) {
+                TextField("Text or link", text: $preview.text)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit { preview.update(preview.text, immediate: true) }
+                    .onChange(of: preview.text) { old, new in
+                        preview.update(new, immediate: abs(new.count - old.count) > 1)
+                    }
+                    .qrMark("field")
+                if let picture = preview.picture, let payload = preview.payload {
+                    QRCodeView(picture: picture, accessibilityText: payload.text)
+                        .qrMark("preview")
+                    HStack(spacing: 12) {
+                        Spacer(minLength: 0)
+                        PrimaryButton(title: "Copy", enabled: true, registersRun: false) { copy(picture.image) }
+                        PrimaryButton(title: "Save PNG", enabled: true, registersRun: false) { save() }
+                        Spacer(minLength: 0)
+                    }
+                    .qrMark("save")
+                } else {
+                    Text("Type a link or some text.")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .qrMark("preview")
+                }
+                DropZone(prompt: "Or drop an image to read a code", types: MediaTypes.images, multiple: false) { urls in
+                    if let url = urls.first { decode(url) }
+                }
+                .qrMark("drop")
+                if permission.issue != nil || simulatedPermissionDenied != nil {
+                    PermissionBannerSlot(coordinator: permission)
+                }
+                if !read.isEmpty { Text(read).textSelection(.enabled) }
+                Text(message).foregroundStyle(.secondary)
             }
-            DropZone(prompt: "Or drop an image to read a code", types: MediaTypes.images, multiple: false) { urls in
-                if let url = urls.first { decode(url) }
-            }
-            if !read.isEmpty { Text(read).textSelection(.enabled) }
-            Text(message).foregroundStyle(.secondary)
+            .coordinateSpace(name: "qr-tool")
+            .onPreferenceChange(QRFrameKey.self) { QRFrames.note($0) }
         }
         .onAppear {
             guard DemoSession.enabled, DemoSession.take(.qrCode) else { return }
-            text = "https://example.com"
-            generate()
+            preview.text = "https://example.com"
+            preview.update(preview.text, immediate: true)
         }
     }
 
-    private func generate() {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return }
-        filter.setValue(Data(text.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 12, y: 12)) else { return }
-        let context = CIContext()
-        let extent = output.extent.integral
-        guard let cg = context.createCGImage(output, from: extent) else { return }
-        image = NSImage(cgImage: cg, size: NSSize(width: extent.width, height: extent.height))
-        SatchelLog.toolRun(id: ToolID.qrCode.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
+    private func copy(_ image: NSImage) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.writeObjects([image])
+        message = "Copied the QR code."
     }
 
     private func save() {
-        guard let image, let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-        do {
-            let folder = try Outputs.directory(in: .downloadsDirectory, subfolder: "Satchel")
-            let url = folder.appendingPathComponent("QR-\(Int(Date().timeIntervalSince1970)).png")
-            try ImageFiles.write(cg, to: url, type: .png, quality: nil)
-            message = "Saved \(url.lastPathComponent)"
-            Outputs.reveal(url)
-        } catch { message = error.localizedDescription }
+        guard let text = preview.payload?.text, let cg = QRCodeImage.exportImage(text) else { return }
+        let downloads = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask).first
+        Task {
+            guard await permission.ensure(.downloadsFolder, retry: { save() }) else {
+                message = ""
+                return
+            }
+            do {
+                let folder = try Outputs.directory(in: .downloadsDirectory, subfolder: "Satchel")
+                let url = folder.appendingPathComponent("QR-\(Int(Date().timeIntervalSince1970)).png")
+                try ImageFiles.write(cg, to: url, type: .png, quality: nil)
+                permission.clear()
+                message = "Saved \(url.lastPathComponent)"
+                Outputs.reveal(url)
+            } catch {
+                if permission.handleError(error, targetURL: downloads, retry: { save() }) {
+                    message = ""
+                } else {
+                    message = error.localizedDescription
+                }
+            }
+        }
     }
 
     private func decode(_ url: URL) {
@@ -321,6 +388,8 @@ private struct ZipTool: View {
 }
 
 private struct OrganizeTool: View {
+    @StateObject private var permission = PermissionCoordinator(tool: .organizeDownloads)
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
     @State private var folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Downloads")
     @State private var moves: [PlannedMove] = []
     @State private var message = ""
@@ -330,6 +399,9 @@ private struct OrganizeTool: View {
             Text(folder.path).font(.system(size: 12)).textSelection(.enabled)
             PrimaryButton(title: "Preview Downloads", enabled: true) { preview() }
             Button("Choose another folder") { choose() }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
+            }
             ForEach(moves, id: \.name) { move in
                 HStack {
                     Text(move.name).lineLimit(1)
@@ -354,17 +426,38 @@ private struct OrganizeTool: View {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
-        if panel.runModal() == .OK, let url = panel.url { folder = url }
+        if panel.runModal() == .OK, let url = panel.url {
+            folder = url
+            permission.clear()
+        }
     }
 
     private func preview() {
-        let entries = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? []
-        let mapped = entries.map { url -> DownloadEntry in
-            let dir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            return DownloadEntry(name: url.lastPathComponent, isDirectory: dir)
+        Task {
+            if let kind = PermissionClassifier.folderKind(for: folder) {
+                guard await permission.ensure(kind, retry: { preview() }) else {
+                    moves = []
+                    message = ""
+                    return
+                }
+            }
+            do {
+                let entries = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
+                let mapped = entries.map { url -> DownloadEntry in
+                    let dir = (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    return DownloadEntry(name: url.lastPathComponent, isDirectory: dir)
+                }
+                moves = DownloadOrganizer.plan(mapped)
+                message = moves.isEmpty ? "Nothing to sort." : "\(moves.count) files would move."
+            } catch {
+                moves = []
+                if permission.handleError(error, targetURL: folder, retry: { preview() }) {
+                    message = ""
+                } else {
+                    message = error.localizedDescription
+                }
+            }
         }
-        moves = DownloadOrganizer.plan(mapped)
-        message = moves.isEmpty ? "Nothing to sort." : "\(moves.count) files would move."
     }
 
     private func apply() {
@@ -387,7 +480,11 @@ private struct OrganizeTool: View {
             moves = []
             SatchelLog.toolRun(id: ToolID.organizeDownloads.rawValue, inputs: moved, outcome: "ok", seconds: RunLog.stamp(start))
         } catch {
-            message = error.localizedDescription
+            if permission.handleError(error, targetURL: folder, retry: { apply() }) {
+                message = ""
+            } else {
+                message = error.localizedDescription
+            }
         }
     }
 }

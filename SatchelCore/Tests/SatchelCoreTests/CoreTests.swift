@@ -42,6 +42,52 @@ final class CatalogTests: XCTestCase {
         let placeholders = Set(ToolRegistry.all.filter { $0.status == .placeholder }.map(\.id))
         XCTAssertEqual(placeholders, [])
     }
+
+    func testUserFacingCopyAvoidsBannedWords() {
+        let patterns = [
+            #"\boops\b"#, #"\benjoy\b"#, #"\bgreat\b"#, #"\bsorry\b"#, #"\bunfortunately\b"#,
+            #"\bawesome\b"#, #"\bwonderful\b"#, #"\bamazing\b"#, #"\byay\b"#,
+            "something went wrong", #"\bmight\b"#, "could potentially", #"\bmay\b"#,
+            "in many cases", #"\bsimply\b"#, #"\bjust\b"#, #"\beasily\b"#,
+            #"\bexperience\b"#, #"\bsolution\b"#, #"\bseamless\b"#, #"\bpowerful\b"#,
+            #"\brobust\b"#, #"\binsights\b"#, #"\bunlock\b"#, #"\bstreamline\b"#,
+            #"\beffortless\b"#, #"\belevate\b"#,
+            "at your fingertips", "all in one place", "swiss army", "get started",
+            "drag and drop to begin"
+        ]
+        var corpus: [(String, String)] = []
+        for tool in ToolRegistry.all {
+            corpus.append((tool.name, "name \(tool.id.rawValue)"))
+            corpus.append((tool.summary, "summary \(tool.id.rawValue)"))
+        }
+        for category in ToolCategory.allCases {
+            corpus.append((category.title, "title \(category.rawValue)"))
+            corpus.append((category.tagline, "tagline \(category.rawValue)"))
+        }
+        for kind in PermissionKind.allCases {
+            corpus.append((kind.displayName, "permission \(kind.rawValue)"))
+        }
+        for id in ToolID.allCases {
+            for requirement in ToolPermissionAudit.requirements(for: id) {
+                corpus.append((requirement.reason, "reason \(id.rawValue) \(requirement.kind.rawValue)"))
+            }
+            corpus.append((ToolPermissionAudit.reason(for: id, kind: .camera), "fallback \(id.rawValue)"))
+        }
+        XCTAssertGreaterThan(corpus.count, 200)
+        for (text, label) in corpus {
+            let lower = text.lowercased()
+            for pattern in patterns {
+                let range = lower.range(of: pattern, options: .regularExpression)
+                XCTAssertNil(range, "\(label) matched \(pattern): \(text)")
+            }
+            XCTAssertFalse(text.contains("!"), "\(label) has an exclamation: \(text)")
+            let emoji = text.unicodeScalars.contains { scalar in
+                let value = Int(scalar.value)
+                return (0x1F300...0x1FAFF).contains(value) || (0x2600...0x27BF).contains(value)
+            }
+            XCTAssertFalse(emoji, "\(label) has an emoji")
+        }
+    }
 }
 
 final class SearchTests: XCTestCase {
@@ -405,5 +451,95 @@ final class TextAndDevTests: XCTestCase {
         XCTAssertTrue(rendered.dms.contains("N"))
         XCTAssertTrue(rendered.dms.contains("W"))
         XCTAssertFalse(rendered.geohash.isEmpty)
+    }
+}
+
+final class PermissionGateTests: XCTestCase {
+    func testEveryStatusForEveryPermissionKind() {
+        for kind in PermissionKind.allCases {
+            XCTAssertFalse(kind.displayName.isEmpty)
+            XCTAssertTrue(kind.settingsURLString.hasPrefix("x-apple.systempreferences:com.apple.preference.security?Privacy"))
+            XCTAssertNotNil(URL(string: kind.settingsURLString))
+
+            for status in PermissionStatus.allCases {
+                let action = PermissionGate.action(for: kind, status: status)
+                switch status {
+                case .authorized:
+                    XCTAssertEqual(action, .proceed, "authorized should proceed for \(kind)")
+                case .notDetermined:
+                    if kind.hasRequestAPI {
+                        XCTAssertEqual(
+                            action,
+                            .request(kind, autoRetryOnGrant: kind.supportsCallbackAutoRetry),
+                            "notDetermined should request for \(kind)"
+                        )
+                    } else {
+                        XCTAssertEqual(
+                            action,
+                            .showBanner(kind),
+                            "notDetermined without request API should show banner for \(kind)"
+                        )
+                    }
+                case .denied, .restricted:
+                    XCTAssertEqual(action, .showBanner(kind), "\(status) should show banner for \(kind)")
+                }
+            }
+
+            XCTAssertEqual(PermissionGate.actionAfterRequest(kind: kind, granted: true), .proceed)
+            XCTAssertEqual(PermissionGate.actionAfterRequest(kind: kind, granted: false), .showBanner(kind))
+        }
+    }
+
+    func testFullDiskAccessHasNoRequestAPI() {
+        XCTAssertFalse(PermissionKind.fullDiskAccess.hasRequestAPI)
+        XCTAssertEqual(PermissionGate.action(for: .fullDiskAccess, status: .notDetermined), .showBanner(.fullDiskAccess))
+        XCTAssertEqual(PermissionGate.action(for: .fullDiskAccess, status: .denied), .showBanner(.fullDiskAccess))
+        XCTAssertEqual(PermissionGate.action(for: .fullDiskAccess, status: .restricted), .showBanner(.fullDiskAccess))
+        XCTAssertEqual(PermissionGate.action(for: .fullDiskAccess, status: .authorized), .proceed)
+        XCTAssertTrue(PermissionKind.fullDiskAccess.settingsURLString.hasSuffix("Privacy_AllFiles"))
+    }
+
+    func testCallbackAutoRetryPermissions() {
+        XCTAssertTrue(PermissionKind.microphone.supportsCallbackAutoRetry)
+        XCTAssertTrue(PermissionKind.speechRecognition.supportsCallbackAutoRetry)
+        XCTAssertTrue(PermissionKind.location.supportsCallbackAutoRetry)
+        XCTAssertFalse(PermissionKind.screenRecording.supportsCallbackAutoRetry)
+        XCTAssertFalse(PermissionKind.accessibility.supportsCallbackAutoRetry)
+        XCTAssertFalse(PermissionKind.fullDiskAccess.supportsCallbackAutoRetry)
+    }
+
+    func testToolPermissionAuditCoversAllPermissionedTools() {
+        let expected: [ToolID: [PermissionKind]] = [
+            .recordScreen: [.screenRecording],
+            .screenshot: [.screenRecording, .desktopFolder],
+            .colorPicker: [.screenRecording],
+            .recordAudio: [.microphone],
+            .transcribe: [.speechRecognition],
+            .wifiPassword: [.location, .keychain],
+            .organizeDownloads: [.downloadsFolder],
+            .storageExplorer: [.fullDiskAccess],
+            .uninstallApp: [.fullDiskAccess, .appManagement],
+            .fixDamaged: [.appManagement],
+            .ejectDisks: [.removableVolumes],
+            .loginItems: [.fullDiskAccess],
+            .downloadVideo: [.downloadsFolder],
+            .qrCode: [.downloadsFolder],
+            .markdownToPDF: [.downloadsFolder],
+            .webPageToPDF: [.downloadsFolder]
+        ]
+        XCTAssertEqual(Set(ToolPermissionAudit.permissionedTools), Set(expected.keys))
+        for id in ToolID.allCases {
+            let reqs = ToolPermissionAudit.requirements(for: id)
+            XCTAssertEqual(reqs.map(\.kind), expected[id] ?? [], id.rawValue)
+            XCTAssertEqual(ToolPermissionAudit.toolNeedsPermission(id), !reqs.isEmpty)
+            for req in reqs {
+                XCTAssertFalse(req.reason.isEmpty)
+                XCTAssertFalse(req.reason.contains("\n"))
+                XCTAssertFalse(ToolPermissionAudit.reason(for: id, kind: req.kind).isEmpty)
+                XCTAssertNotNil(URL(string: req.kind.settingsURLString))
+            }
+        }
+        XCTAssertEqual(ToolID.allCases.count, 102)
+        XCTAssertEqual(expected.count, 16)
     }
 }

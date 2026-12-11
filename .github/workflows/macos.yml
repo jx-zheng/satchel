@@ -21,6 +21,8 @@ jobs:
     timeout-minutes: 80
     steps:
       - uses: actions/checkout@v4
+      - name: Check copy
+        run: python3 ci/check_copy.py
       - name: Install XcodeGen
         run: brew install xcodegen
       - name: Snapshot the previous design
@@ -64,6 +66,99 @@ jobs:
           CODE_SIGNING_ALLOWED=NO
           CODE_SIGNING_REQUIRED=NO
           build
+      - name: Launch for real
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -n "$APP"
+          codesign --force --deep --sign - "$APP" || true
+          swiftc ci/list_satchel_windows.swift -o "$RUNNER_TEMP/list-satchel-windows"
+          mkdir -p "$RUNNER_TEMP/launch"
+          rm -rf "$HOME/Library/Saved Application State/com.kevinzheng.satchel.savedState"
+          defaults delete com.kevinzheng.satchel >/dev/null 2>&1 || true
+          quit_satchel() {
+            osascript -e 'tell application "Satchel" to quit' >/dev/null 2>&1 || true
+            for _ in $(seq 1 20); do
+              pgrep -x Satchel >/dev/null || return 0
+              sleep 0.5
+            done
+            killall Satchel >/dev/null 2>&1 || true
+            for _ in $(seq 1 10); do
+              pgrep -x Satchel >/dev/null || return 0
+              sleep 0.5
+            done
+            return 1
+          }
+          check_one() {
+            local name="$1"
+            open "$APP"
+            sleep 5
+            "$RUNNER_TEMP/list-satchel-windows" > "$RUNNER_TEMP/launch/${name}.json"
+            python3 ci/check_launch.py windows "$RUNNER_TEMP/launch/${name}.json" "$RUNNER_TEMP/launch/${name}.id"
+            local wid
+            wid="$(cat "$RUNNER_TEMP/launch/${name}.id")"
+            screencapture -l "$wid" -o "$RUNNER_TEMP/launch/${name}.png"
+            python3 ci/check_launch.py pixels "$RUNNER_TEMP/launch/${name}.png"
+            quit_satchel
+          }
+          check_one launch-1
+          mkdir -p "$RUNNER_TEMP/launch-pdf"
+          "$APP/Contents/MacOS/Satchel" --pdf-samples "$RUNNER_TEMP/launch-pdf"
+          test -s "$RUNNER_TEMP/launch-pdf/excel.pdf"
+          test -s "$RUNNER_TEMP/launch-pdf/markdown.pdf"
+          test -s "$RUNNER_TEMP/launch-pdf/webpage.pdf"
+          check_one launch-2
+      - name: Upload launch screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: satchel-launch
+          path: ${{ runner.temp }}/launch
+          if-no-files-found: error
+      - name: QR tool screenshots
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -x "$APP/Contents/MacOS/Satchel"
+          mkdir -p "$RUNNER_TEMP/qr-shots"
+          "$APP/Contents/MacOS/Satchel" --qr-shots "$RUNNER_TEMP/qr-shots"
+          find "$RUNNER_TEMP/qr-shots" -name '*.png' | sort
+      - name: Upload QR screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: satchel-qr-screenshots
+          path: ${{ runner.temp }}/qr-shots
+          if-no-files-found: error
+      - name: Self-test one tool
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -x "$APP/Contents/MacOS/Satchel"
+          mkdir -p "$RUNNER_TEMP/selftest-one"
+          "$APP/Contents/MacOS/Satchel" --selftest-one qr-code "$RUNNER_TEMP/selftest-one"
+          grep -q "SELFTEST qr-code PASS" "$RUNNER_TEMP/selftest-one/result.txt"
+          test -s "$RUNNER_TEMP/selftest-one/fixtures/photo.png"
+      - name: Presentation mode Dock restore
+        run: |
+          set -euo pipefail
+          APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -x "$APP/Contents/MacOS/Satchel"
+          before="$(defaults read com.apple.dock autohide 2>/dev/null || echo 0)"
+          echo "shell autohide before ${before}"
+          "$APP/Contents/MacOS/Satchel" --presentation-probe
+          after="$(defaults read com.apple.dock autohide 2>/dev/null || echo 0)"
+          echo "shell autohide after ${after}"
+          python3 - "$before" "$after" <<'PY'
+          import sys
+          def norm(value):
+              return "1" if value.strip().lower() in {"1", "true"} else "0"
+          before, after = norm(sys.argv[1]), norm(sys.argv[2])
+          if before != after:
+              raise SystemExit(f"autohide changed from {before} to {after}")
+          print(f"autohide restored {before}")
+          PY
       - name: Record demo
         timeout-minutes: 20
         run: |
@@ -129,6 +224,75 @@ jobs:
           mkdir -p "$RUNNER_TEMP/snap"
           "$APP/Contents/MacOS/Satchel" --snapshot "$RUNNER_TEMP/snap"
           find "$RUNNER_TEMP/snap" -name '*.png' | sort
+      - name: Snapshot the unchanged baseline
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin 4ede0b854691cf6b9181e1c5d55a1df0aca6c6eb
+          rm -rf Satchel SatchelCore Satchel.xcodeproj
+          git checkout 4ede0b854691cf6b9181e1c5d55a1df0aca6c6eb -- Satchel SatchelCore project.yml
+          xcodegen generate
+          xcodebuild -project Satchel.xcodeproj -scheme Satchel -configuration Release -derivedDataPath "$RUNNER_TEMP/dd-base" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          APP="$(find "$RUNNER_TEMP/dd-base/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -n "$APP"
+          codesign --force --deep --sign - "$APP" || true
+          mkdir -p "$RUNNER_TEMP/baseline"
+          "$APP/Contents/MacOS/Satchel" --snapshot "$RUNNER_TEMP/baseline"
+          rm -rf Satchel SatchelCore Satchel.xcodeproj
+          git checkout HEAD -- Satchel SatchelCore project.yml
+          xcodegen generate
+      - name: Compare snapshots
+        run: |
+          python3 ci/check_snapshot_copy.py "$RUNNER_TEMP/baseline" "$RUNNER_TEMP/snap" "$RUNNER_TEMP/copy-diff"
+          python3 ci/check_keyboard_cover.py "$RUNNER_TEMP/snap"
+      - name: Upload changed snapshot pairs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: satchel-copy-snapshots
+          path: ${{ runner.temp }}/copy-diff
+          if-no-files-found: error
+      - name: Compare PDF output with the permission branch
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          NEW="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -x "$NEW/Contents/MacOS/Satchel"
+          git fetch --depth=1 origin 7dcdd851821453f65266d05088b5059ce672704b
+          rm -rf Satchel SatchelCore Satchel.xcodeproj
+          git checkout 7dcdd851821453f65266d05088b5059ce672704b -- Satchel SatchelCore project.yml
+          xcodegen generate
+          xcodebuild -project Satchel.xcodeproj -scheme Satchel -configuration Release -derivedDataPath "$RUNNER_TEMP/dd-pdf3" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          OLD="$(find "$RUNNER_TEMP/dd-pdf3/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
+          test -x "$OLD/Contents/MacOS/Satchel"
+          mkdir -p "$RUNNER_TEMP/pdf-old-run" "$RUNNER_TEMP/pdf-old" "$RUNNER_TEMP/pdf-new" "$RUNNER_TEMP/pdf-equiv"
+          set +e
+          "$OLD/Contents/MacOS/Satchel" --selftest "$RUNNER_TEMP/pdf-old-run"
+          set -e
+          find "$RUNNER_TEMP/pdf-old-run" -name '*.pdf' -print
+          SHEET="$(find "$RUNNER_TEMP/pdf-old-run" -name 'sheet-sheet.pdf' | head -1)"
+          NOTES="$(find "$RUNNER_TEMP/pdf-old-run" -name 'notes-notes.pdf' | head -1)"
+          PAGE="$(find "$RUNNER_TEMP/pdf-old-run" -name 'page.pdf' | head -1)"
+          test -n "$SHEET" && test -n "$NOTES" && test -n "$PAGE"
+          cp "$SHEET" "$RUNNER_TEMP/pdf-old/excel.pdf"
+          cp "$NOTES" "$RUNNER_TEMP/pdf-old/markdown.pdf"
+          cp "$PAGE" "$RUNNER_TEMP/pdf-old/webpage.pdf"
+          rm -rf Satchel SatchelCore Satchel.xcodeproj
+          git checkout HEAD -- Satchel SatchelCore project.yml
+          xcodegen generate
+          "$NEW/Contents/MacOS/Satchel" --pdf-samples "$RUNNER_TEMP/pdf-new"
+          "$NEW/Contents/MacOS/Satchel" --pdf-equiv "$RUNNER_TEMP/pdf-old" "$RUNNER_TEMP/pdf-new" "$RUNNER_TEMP/pdf-equiv"
+          mkdir -p "$RUNNER_TEMP/pdf-equiv/pr3" "$RUNNER_TEMP/pdf-equiv/current"
+          cp "$RUNNER_TEMP/pdf-old/"*.pdf "$RUNNER_TEMP/pdf-equiv/pr3/"
+          cp "$RUNNER_TEMP/pdf-new/"*.pdf "$RUNNER_TEMP/pdf-equiv/current/"
+          find "$RUNNER_TEMP/pdf-equiv" -type f -exec ls -lh {} \;
+      - name: Upload PDF comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: satchel-pdf-equiv
+          path: ${{ runner.temp }}/pdf-equiv
+          if-no-files-found: error
       - name: Self-test
         id: verify
         timeout-minutes: 25
@@ -152,6 +316,7 @@ jobs:
           set -euo pipefail
           APP="$(find "$RUNNER_TEMP/dd/Build/Products/Release" -name 'Satchel.app' -type d | head -1)"
           test -n "$APP"
+          test -x "$APP/Contents/MacOS/Satchel"
           mkdir -p "$RUNNER_TEMP/snap"
           rm -f "$RUNNER_TEMP/snap/leak.done" "$RUNNER_TEMP/snap/perf.json"
           "$APP/Contents/MacOS/Satchel" --perf "$RUNNER_TEMP/snap" &
@@ -192,7 +357,24 @@ jobs:
           if-no-files-found: error
       - name: Require self-test
         if: always()
-        run: test "${{ steps.verify.outputs.selftest }}" = "0"
+        run: |
+          set -euo pipefail
+          test "${{ steps.verify.outputs.selftest }}" = "0"
+          python3 - <<'PY'
+          from collections import Counter
+          from pathlib import Path
+          import os
+          lines = Path(os.environ["RUNNER_TEMP"], "snap", "selftest.txt").read_text().splitlines()
+          tools = [line for line in lines if line.startswith("SELFTEST ") and not line.startswith("SELFTEST tab-hit") and not line.startswith("SELFTEST permission-gate")]
+          counts = Counter(line.split()[2] for line in tools if len(line.split()) >= 3)
+          print("tool counts", dict(counts), "tools", len(tools))
+          if counts["PASS"] != 96 or counts["SKIP"] != 6 or counts.get("FAIL", 0) != 0 or len(tools) != 102:
+              raise SystemExit(f"expected 96 pass / 6 skip / 0 fail across 102 tools, got {dict(counts)} from {len(tools)}")
+          if not any(line.startswith("SELFTEST tab-hit PASS") for line in lines):
+              raise SystemExit("tab-hit did not pass")
+          if not any(line.startswith("SELFTEST permission-gate PASS") for line in lines):
+              raise SystemExit("permission-gate did not pass")
+          PY
       - name: Require no leaks
         if: always()
         run: |
