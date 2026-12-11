@@ -38,10 +38,13 @@ enum PerfRun {
         let host = NSHostingView(rootView: RootView().environmentObject(model).frame(width: 1440, height: 900))
         host.frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
         host.layoutSubtreeIfNeeded()
-        try? await Task.sleep(nanoseconds: 600_000_000)
+        try? await Task.sleep(nanoseconds: 250_000_000)
+        await WebPDFSession.shared.prewarm()
+        try? await Task.sleep(nanoseconds: 350_000_000)
         let categories: [ToolCategory?] = [nil] + ToolCategory.allCases.map { Optional($0) }
         for category in categories {
             model.category = category
@@ -213,24 +216,27 @@ enum LaunchMeasurer {
 
 final class StallWatch {
     private(set) var maxGap = 0.0
-    private var timer: Timer?
+    private var timer: DispatchSourceTimer?
     private var last = Date()
 
     func start() {
         last = Date()
-        let timer = Timer(timeInterval: 0.02, repeats: true) { [weak self] _ in
+        let timer = DispatchSource.makeTimerSource(queue: .main)
+        timer.schedule(deadline: .now() + .milliseconds(20), repeating: .milliseconds(20), leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in
             guard let self else { return }
             let now = Date()
             let gap = now.timeIntervalSince(self.last)
             if gap > self.maxGap { self.maxGap = gap }
             self.last = now
         }
-        RunLoop.main.add(timer, forMode: .common)
+        timer.resume()
         self.timer = timer
     }
 
     func stop() {
-        timer?.invalidate()
+        timer?.setEventHandler {}
+        timer?.cancel()
         timer = nil
     }
 

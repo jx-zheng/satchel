@@ -44,10 +44,10 @@ public enum ToolCategory: String, CaseIterable, Codable, Sendable, Identifiable,
         case .audio: return "Record, cut, and convert sound"
         case .images: return "Edit, convert, and clean up pictures"
         case .docs: return "Merge, sign, redact, and export PDFs"
-        case .text: return "Transcribe, translate, and reshape text"
-        case .files: return "Rename, zip, and sort what you keep"
-        case .mac: return "Free up space and fix everyday snags"
-        case .dev: return "Format, decode, and generate without leaving the Mac"
+        case .text: return "Transcribe, translate, count, and edit text"
+        case .files: return "Rename, zip, and sort files on disk"
+        case .mac: return "Disk space, login items, and displays"
+        case .dev: return "Format, decode, hash, and generate values"
         }
     }
 }

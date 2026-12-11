@@ -4,6 +4,7 @@ import Foundation
 import PDFKit
 import ScreenCaptureKit
 import SwiftUI
+import WebKit
 import Translation
 
 struct SkipSignal: Error {
@@ -158,14 +159,16 @@ enum SpeechFixture {
 
 enum ScreenGrab {
     static func capture(to folder: URL) async throws -> URL {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        guard let display = content.displays.first else { throw ToolError(message: "No display.") }
-        let filter = SCContentFilter(display: display, excludingWindows: [])
-        let config = SCStreamConfiguration()
-        config.width = display.width
-        config.height = display.height
-        config.showsCursor = false
-        let image = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        let image = try await Task.detached(priority: .userInitiated) { () async throws -> CGImage in
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+            guard let display = content.displays.first else { throw ToolError(message: "No display.") }
+            let filter = SCContentFilter(display: display, excludingWindows: [])
+            let config = SCStreamConfiguration()
+            config.width = display.width
+            config.height = display.height
+            config.showsCursor = false
+            return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+        }.value
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let url = folder.appendingPathComponent("screenshot-\(Int(Date().timeIntervalSince1970)).png")
         try ImageFiles.write(image, to: url, type: .png, quality: nil)
@@ -264,6 +267,7 @@ private final class ProbeHost: NSObject {
         }
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 20, height: 20), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
         self.window = window
@@ -301,27 +305,96 @@ private struct TranslateProbeView: View {
 }
 
 @MainActor
+final class WebPDFSession: NSObject, WKNavigationDelegate {
+    static let shared = WebPDFSession()
+    private var webView: WKWebView?
+    private var window: NSWindow?
+    private var navigationWait: CheckedContinuation<Void, Error>?
+    private var loadGeneration = 0
+    private var warmed = false
+
+    func prewarm() async {
+        guard !warmed else { return }
+        _ = ensureView()
+        do {
+            try await load("<html><head><meta charset=\"utf-8\"></head><body></body></html>")
+            warmed = true
+        } catch {
+            warmed = webView != nil
+        }
+    }
+
+    func render(html: String) async throws -> Data {
+        _ = ensureView()
+        try await load(html)
+        return try await pdfData()
+    }
+
+    private func ensureView() -> WKWebView {
+        if let webView { return webView }
+        let configuration = WKWebViewConfiguration()
+        let view = WKWebView(frame: NSRect(x: 0, y: 0, width: 900, height: 1200), configuration: configuration)
+        view.navigationDelegate = self
+        let window = NSWindow(
+            contentRect: NSRect(x: -10000, y: -10000, width: 900, height: 700),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.isExcludedFromWindowsMenu = true
+        window.ignoresMouseEvents = true
+        window.alphaValue = 0
+        window.collectionBehavior = [.ignoresCycle, .transient, .stationary]
+        window.contentView = view
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        // Ordered in so WKWebView can paint, but off-screen and fully transparent.
+        window.orderFrontRegardless()
+        window.setFrameOrigin(NSPoint(x: -10000, y: -10000))
+        self.window = window
+        self.webView = view
+        return view
+    }
+
+    private func load(_ html: String) async throws {
+        loadGeneration += 1
+        let generation = loadGeneration
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            navigationWait = continuation
+            webView?.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 8_000_000_000)
+                guard generation == self.loadGeneration, let wait = self.navigationWait else { return }
+                self.navigationWait = nil
+                wait.resume(throwing: ToolError(message: "the local page did not load"))
+            }
+        }
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard let wait = navigationWait else { return }
+        navigationWait = nil
+        wait.resume(returning: ())
+    }
+
+    private func pdfData() async throws -> Data {
+        guard let webView else { throw ToolError(message: "the local page did not load") }
+        return try await withCheckedThrowingContinuation { continuation in
+            webView.createPDF(configuration: WKPDFConfiguration()) { result in
+                continuation.resume(with: result)
+            }
+        }
+    }
+}
+
 enum WebProbe {
     static func pdf(html: String, in folder: URL) async throws -> URL {
-        let model = WebPDFModel()
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 700), styleMask: [.borderless], backing: .buffered, defer: false)
-        window.contentView = model.webView
-        window.orderFrontRegardless()
-        defer {
-            window.contentView = nil
-            window.orderOut(nil)
-        }
-        model.webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
-        let start = Date()
-        while !model.navigationFinished {
-            if Date().timeIntervalSince(start) > 8 {
-                throw ToolError(message: "the local page did not load")
-            }
-            try await Task.sleep(nanoseconds: 100_000_000)
-        }
-        let data = try await model.pdf()
+        let data = try await WebPDFSession.shared.render(html: html)
         guard data.count > 100 else { throw ToolError(message: "the web page PDF was empty") }
         let output = folder.appendingPathComponent("page.pdf")
+        if FileManager.default.fileExists(atPath: output.path) {
+            try FileManager.default.removeItem(at: output)
+        }
         try data.write(to: output)
         return output
     }

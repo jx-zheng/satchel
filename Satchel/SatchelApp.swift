@@ -50,6 +50,62 @@ enum SatchelMain {
                 exit(ok ? 0 : 1)
             }
             dispatchMain()
+        } else if CommandLine.arguments.contains("--pdf-samples"), let directory = CommandLine.arguments.last {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            Task { @MainActor in
+                do {
+                    try await PDFSamples.write(to: URL(fileURLWithPath: directory, isDirectory: true))
+                    exit(0)
+                } catch {
+                    fputs("pdf-samples failed: \(error)\n", stderr)
+                    exit(1)
+                }
+            }
+            app.run()
+        } else if CommandLine.arguments.contains("--pdf-equiv") {
+            let args = CommandLine.arguments
+            guard let index = args.firstIndex(of: "--pdf-equiv"), index + 3 < args.count else { exit(2) }
+            let baseline = URL(fileURLWithPath: args[index + 1], isDirectory: true)
+            let current = URL(fileURLWithPath: args[index + 2], isDirectory: true)
+            let report = URL(fileURLWithPath: args[index + 3], isDirectory: true)
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            Task { @MainActor in
+                do {
+                    try PDFSamples.compare(baseline: baseline, current: current, reportDirectory: report)
+                    exit(0)
+                } catch {
+                    fputs("pdf-equiv failed: \(error)\n", stderr)
+                    exit(1)
+                }
+            }
+            app.run()
+        } else if CommandLine.arguments.contains("--permission-gate") {
+            Task { @MainActor in
+                do {
+                    try await PermissionGateProbe.verifyAll()
+                    exit(0)
+                } catch {
+                    fputs("permission-gate failed: \(error.localizedDescription)\n", stderr)
+                    exit(1)
+                }
+            }
+            dispatchMain()
+        } else if CommandLine.arguments.contains("--presentation-probe") {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.accessory)
+            Task { @MainActor in
+                let report = PresentationController.probeLine()
+                fputs(report + "\n", stderr)
+                let lines = report.split(separator: "\n").map(String.init)
+                let during = lines.first { $0.hasPrefix("autohide during ") }?.hasSuffix("1") == true
+                let before = lines.first { $0.hasPrefix("autohide before ") }
+                let after = lines.first { $0.hasPrefix("autohide after ") }
+                let restored = before?.replacingOccurrences(of: "before", with: "after") == after
+                exit(during && restored ? 0 : 1)
+            }
+            app.run()
         } else if let job = Launch.selfTestJob {
             let app = NSApplication.shared
             app.setActivationPolicy(.accessory)
@@ -80,9 +136,15 @@ struct SatchelApp: App {
                 DemoRoot(directory: directory, record: !Launch.demoSkipsRecording)
             } else if let directory = Launch.snapshotDirectory {
                 SnapshotDriver(directory: directory)
+            } else if let directory = Launch.qrShotDirectory {
+                QRShotDriver(directory: directory)
             } else {
                 RootView()
                     .environmentObject(model)
+                    .task {
+                        try? await Task.sleep(nanoseconds: 800_000_000)
+                        await WebPDFSession.shared.prewarm()
+                    }
                     .onOpenURL { url in
                         model.incomingFiles = [url]
                     }
@@ -111,6 +173,17 @@ struct SatchelApp: App {
 }
 
 final class SatchelDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        guard Launch.snapshotDirectory == nil, Launch.qrShotDirectory == nil,
+              Launch.selfTestDirectory == nil, Launch.selfTestJob == nil,
+              Launch.perfDirectory == nil, Launch.demoDirectory == nil else { return }
+        PresentationController.recoverIfNeeded()
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        PresentationController.turnOff()
+    }
+
     func application(_ application: NSApplication, open urls: [URL]) {
         for url in urls {
             _ = url.startAccessingSecurityScopedResource()
@@ -144,6 +217,8 @@ enum Launch {
         }
         return args[index + 1]
     }
+
+    static var qrShotDirectory: String? { flag("--qr-shots") }
 
     static var snapshotDirectory: String? {
         let args = CommandLine.arguments

@@ -69,9 +69,9 @@ struct ComingSoonView: View {
     var body: some View {
         ToolPage(tool: tool) {
             VStack(alignment: .leading, spacing: 10) {
-                Text("Coming soon")
+                Text("Not built yet")
                     .font(.system(size: 22, weight: .semibold))
-                Text("This tool is listed so you can find it, but it is not built in this version. Nothing is uploaded, and nothing is changed on disk.")
+                Text("This tool is in the catalog. It is not built in this version. It does not upload files or write to disk.")
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -194,6 +194,31 @@ struct FileJobView<Controls: View>: View {
     @State private var progress = 0.0
     @State private var errorText: String?
     @State private var task: Task<Void, Never>?
+    @StateObject private var permission: PermissionCoordinator
+    @Environment(\.satchelSimulatedPermissionDenied) private var simulatedPermissionDenied
+
+    init(
+        tool: ToolID,
+        types: [UTType],
+        prompt: String,
+        actionTitle: String,
+        multiple: Bool = true,
+        tracksSavings: Bool = false,
+        @ViewBuilder controls: @escaping () -> Controls,
+        perform: @escaping ([URL], @escaping (Double) -> Void) async throws -> [URL],
+        onFiles: @escaping ([URL]) -> Void = { _ in }
+    ) {
+        self.tool = tool
+        self.types = types
+        self.prompt = prompt
+        self.actionTitle = actionTitle
+        self.multiple = multiple
+        self.tracksSavings = tracksSavings
+        self.controls = controls
+        self.perform = perform
+        self.onFiles = onFiles
+        _permission = StateObject(wrappedValue: PermissionCoordinator(tool: tool))
+    }
 
     var body: some View {
         let definition = ToolRegistry.definition(tool)
@@ -245,6 +270,9 @@ struct FileJobView<Controls: View>: View {
                     Button("Cancel") { stop() }
                         .buttonStyle(.borderless)
                 }
+            }
+            if permission.issue != nil || simulatedPermissionDenied != nil {
+                PermissionBannerSlot(coordinator: permission)
             }
             if let errorText {
                 Label(errorText, systemImage: "exclamationmark.triangle.fill")
@@ -317,7 +345,11 @@ struct FileJobView<Controls: View>: View {
                     model.noteSavings(bytes: before - after, files: made.count)
                 }
             } catch {
-                errorText = error.localizedDescription
+                if permission.handleError(error, targetURL: current.first, retry: { start() }) {
+                    errorText = nil
+                } else {
+                    errorText = error.localizedDescription
+                }
             }
             running = false
             progress = 1
@@ -468,7 +500,7 @@ struct CommandResult {
 }
 
 enum Commands {
-    static func run(_ path: String, _ args: [String]) -> CommandResult {
+    static func run(_ path: String, _ args: [String], timeout: TimeInterval? = nil) -> CommandResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
@@ -480,7 +512,19 @@ enum Commands {
         } catch {
             return CommandResult(status: 1, output: error.localizedDescription)
         }
-        process.waitUntilExit()
+        if let timeout {
+            let limit = Date().addingTimeInterval(timeout)
+            while process.isRunning && Date() < limit {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            if process.isRunning {
+                process.terminate()
+                process.waitUntilExit()
+                return CommandResult(status: 1, output: "timed out")
+            }
+        } else {
+            process.waitUntilExit()
+        }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         return CommandResult(status: process.terminationStatus, output: String(decoding: data, as: UTF8.self))
     }

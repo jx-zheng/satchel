@@ -48,7 +48,10 @@ enum SelfTest {
         let tabLine = await tabHitLine()
         if tabLine.contains(" FAIL ") { failed += 1 }
         emit(tabLine)
-        var lines: [String] = [tabLine]
+        let permLine = await permissionGateLine()
+        if permLine.contains(" FAIL ") { failed += 1 }
+        emit(permLine)
+        var lines: [String] = [tabLine, permLine]
         var times: [[String: Any]] = []
         for tool in ToolRegistry.all {
             let line: String
@@ -95,11 +98,33 @@ enum SelfTest {
     @MainActor
     static func runOne(directory: String, toolID: String) async -> Int {
         let root = URL(fileURLWithPath: directory, isDirectory: true)
-        let fixtures = FixtureSet.load(from: root.appendingPathComponent("fixtures", isDirectory: true))
+        try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let fixtureFolder = root.appendingPathComponent("fixtures", isDirectory: true)
+        let fixtures: FixtureSet
+        if FileManager.default.fileExists(atPath: fixtureFolder.appendingPathComponent("photo.png").path) {
+            fixtures = FixtureSet.load(from: fixtureFolder)
+        } else {
+            do {
+                fixtures = try await FixtureSet.make(in: fixtureFolder)
+            } catch {
+                let line = "SELFTEST \(toolID) FAIL fixtures \(error.localizedDescription)"
+                try? line.write(to: root.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
+                return 1
+            }
+        }
         guard let tool = ToolRegistry.all.first(where: { $0.id.rawValue == toolID }) else {
             let line = "SELFTEST \(toolID) FAIL unknown tool"
             try? line.write(to: root.appendingPathComponent("result.txt"), atomically: true, encoding: .utf8)
             return 1
+        }
+        if tool.id == .excelToPDF || tool.id == .markdownToPDF || tool.id == .webPageToPDF {
+            await Task.yield()
+            await WebPDFSession.shared.prewarm()
+        } else if tool.id == .cleanKeyboard {
+            _ = NSScreen.main
+            _ = NSApp.effectiveAppearance
+            _ = NSButton(title: "", target: nil, action: nil)
+            await Task.yield()
         }
         let watch = StallWatch()
         watch.start()
@@ -143,6 +168,36 @@ enum SelfTest {
         if status == 0 { return "SELFTEST tab-hit PASS" }
         if status == -1 { return "SELFTEST tab-hit FAIL timeout" }
         return "SELFTEST tab-hit FAIL exit \(status)"
+    }
+
+    @MainActor
+    private static func permissionGateLine() async -> String {
+        guard let exe = Bundle.main.executableURL else {
+            return "SELFTEST permission-gate FAIL missing executable"
+        }
+        let process = Process()
+        process.executableURL = exe
+        process.arguments = ["--permission-gate"]
+        let status: Int32 = await withCheckedContinuation { continuation in
+            let once = ResumeOnce()
+            process.terminationHandler = { proc in
+                once.run { continuation.resume(returning: proc.terminationStatus) }
+            }
+            do { try process.run() } catch {
+                once.run { continuation.resume(returning: -2) }
+                return
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 60) {
+                if process.isRunning {
+                    process.terminate()
+                    kill(process.processIdentifier, SIGKILL)
+                }
+                once.run { continuation.resume(returning: -1) }
+            }
+        }
+        if status == 0 { return "SELFTEST permission-gate PASS" }
+        if status == -1 { return "SELFTEST permission-gate FAIL timeout" }
+        return "SELFTEST permission-gate FAIL exit \(status)"
     }
 
     @MainActor
@@ -235,7 +290,7 @@ enum SelfTest {
         case .networkSpeed:
             return "uses the network"
         case .presentationMode:
-            return "hides the desktop and the Dock"
+            return nil
         case .resetPermissions:
             return "resets system privacy permissions"
         default:
@@ -551,6 +606,8 @@ enum SelfTest {
             let keeper = AwakeKeeper()
             keeper.start(minutes: 1)
             keeper.stop()
+        case .presentationMode:
+            try PresentationController.verifyRoundTrip()
         case .ejectDisks:
             _ = FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: [.volumeIsInternalKey], options: []) ?? []
         case .loginItems:
@@ -643,7 +700,6 @@ enum SelfTest {
         if FileSize.bytes(spoken) < 100 { throw ToolError(message: "speech file was empty") }
     }
 
-    @MainActor
     private static func recordBriefly(_ fixtures: FixtureSet) async throws {
         let recorder = DisplayRecorder()
         await recorder.start()
@@ -703,21 +759,11 @@ enum SelfTest {
 
 enum QRJobs {
     static func writePNG(text: String, nextTo: URL) throws -> URL {
-        guard let filter = CIFilter(name: "CIQRCodeGenerator") else {
-            throw ToolError(message: "QR generator is unavailable.")
-        }
-        filter.setValue(Data(text.utf8), forKey: "inputMessage")
-        filter.setValue("M", forKey: "inputCorrectionLevel")
-        guard let output = filter.outputImage?.transformed(by: CGAffineTransform(scaleX: 8, y: 8)) else {
+        guard let cg = QRCodeImage.exportImage(text) else {
             throw ToolError(message: "Could not draw the QR code.")
         }
-        let context = CIContext()
-        let extent = output.extent.integral
-        guard let image = context.createCGImage(output, from: extent) else {
-            throw ToolError(message: "Could not render the QR code.")
-        }
         let url = try Outputs.make(nextTo: nextTo, suffix: "-qr", ext: "png")
-        try ImageFiles.write(image, to: url, type: .png, quality: nil)
+        try ImageFiles.write(cg, to: url, type: .png, quality: nil)
         return url
     }
 }

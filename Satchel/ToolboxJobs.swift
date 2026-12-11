@@ -439,7 +439,7 @@ private enum SpectralFFT {
 // MARK: - Download
 
 enum VideoDownload {
-    static let rights = "Only save a video you have the right to keep. Satchel does not include yt-dlp or ffmpeg. A direct file or HLS playlist is downloaded on this Mac. A page link is handed to yt-dlp only when you installed that program yourself."
+    static let rights = "Only save a video you have the right to keep. A direct file or HLS playlist downloads on this Mac. A page link uses Satchel's yt-dlp, or a copy already on this Mac, when you choose that."
 
     /// AVAssetDownloadURLSession is not part of the native macOS SDK, so playlists are fetched with URLSession.
     static func save(urlString: String, directory: URL, allowPageTool: Bool, progress: @escaping (Double) -> Void) async throws -> URL {
@@ -461,20 +461,11 @@ enum VideoDownload {
         if isDirectMedia(url) {
             return try await file(url, directory: directory, progress: progress)
         }
-        throw ToolError(message: "That link is not a direct video or playlist. Install yt-dlp yourself if you have the rights to save it. Satchel does not include yt-dlp or ffmpeg.")
+        throw ToolError(message: "That link is not a direct video or playlist. Install yt-dlp in Download Video if you have the right to save the page.")
     }
 
     static func ytdlpBinary() -> String? {
-        let candidates = ["/opt/homebrew/bin/yt-dlp", "/usr/local/bin/yt-dlp", "/usr/bin/yt-dlp"]
-        if let found = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) {
-            return found
-        }
-        let which = Commands.run("/usr/bin/which", ["yt-dlp"])
-        let path = which.output.trimmingCharacters(in: .whitespacesAndNewlines)
-        if which.status == 0, path.hasPrefix("/"), FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-        return nil
+        YTDLPResolver.selectedPath(YTDLPInstaller.location())
     }
 
     private static func isDirectMedia(_ url: URL) -> Bool {
