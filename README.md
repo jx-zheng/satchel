@@ -28,8 +28,20 @@ Two tools with input loaded. In QR Code, the link in the field becomes a code th
 
 <table>
   <tr>
-    <td width="50%"><img alt="The QR Code tool showing a code for the Satchel repository link." src="docs/screenshots/qr-code.png"></td>
-    <td width="50%"><img alt="The Batch Rename tool replacing IMG_ with Lisbon- in four file names, with the old and new names listed." src="docs/screenshots/batch-rename.png"></td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/qr-code-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/qr-code.png">
+        <img alt="The QR Code tool showing a code for the Satchel repository link." src="docs/screenshots/qr-code.png">
+      </picture>
+    </td>
+    <td width="50%">
+      <picture>
+        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/batch-rename-dark.png">
+        <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/batch-rename.png">
+        <img alt="The Batch Rename tool replacing IMG_ with Lisbon- in four file names, with the old and new names listed." src="docs/screenshots/batch-rename.png">
+      </picture>
+    </td>
   </tr>
 </table>
 
