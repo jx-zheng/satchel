@@ -795,6 +795,7 @@ final class KeyboardCover {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.isOpaque = true
         window.appearance = named
         view.appearance = named
