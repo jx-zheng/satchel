@@ -606,8 +606,10 @@ struct CleanKeyboardTool: View {
                 .font(.callout)
                 .foregroundStyle(.secondary)
             PrimaryButton(title: "Start cleaning", enabled: true) {
-                let blocked = KeyboardCover.shared.show()
-                trusted = blocked && KeyboardCover.shared.systemKeysPaused()
+                let blocked = KeyboardCover.shared.show { tapActive in
+                    trusted = tapActive
+                }
+                if !blocked { trusted = false }
                 SatchelLog.toolRun(id: ToolID.cleanKeyboard.rawValue, inputs: 1, outcome: "ok", seconds: "0s")
             }
         }
@@ -640,7 +642,7 @@ final class KeyboardCover {
     private let doneTarget = CoverDoneTarget()
 
     @discardableResult
-    func show() -> Bool {
+    func show(onTapReady: ((Bool) -> Void)? = nil) -> Bool {
         guard let screen = NSScreen.main else { return false }
         hide()
         stateLock.lock()
@@ -654,12 +656,10 @@ final class KeyboardCover {
         panel.contentView = coverContent(size: screen.frame.size, appearance: NSApp.effectiveAppearance)
         panel.makeKeyAndOrderFront(nil)
         self.panel = panel
-        installTap()
-        if tap == nil {
-            monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
-                self.handleLocal(event)
-            }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp, .flagsChanged]) { event in
+            self.handleLocal(event)
         }
+        installTap(for: panel, onReady: onTapReady)
         armClock()
         return true
     }
@@ -703,26 +703,43 @@ final class KeyboardCover {
 
     func systemKeysPaused() -> Bool { tap != nil }
 
-    private func installTap() {
+    private func installTap(for panel: NSPanel, onReady: ((Bool) -> Void)?) {
         func bit(_ raw: UInt32) -> CGEventMask { CGEventMask(1) << CGEventMask(raw) }
         let mask = bit(CGEventType.keyDown.rawValue)
             | bit(CGEventType.keyUp.rawValue)
             | bit(CGEventType.flagsChanged.rawValue)
             | bit(14)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        guard let port = CGEvent.tapCreate(
-            tap: .cgSessionEventTap,
-            place: .headInsertEventTap,
-            options: .defaultTap,
-            eventsOfInterest: mask,
-            callback: keyboardCoverTap,
-            userInfo: refcon
-        ) else { return }
-        tap = port
-        let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
-        tapSource = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: port, enable: true)
+        clockQueue.async { [weak self, weak panel] in
+            guard let self else { return }
+            guard let port = CGEvent.tapCreate(
+                tap: .cgSessionEventTap,
+                place: .headInsertEventTap,
+                options: .defaultTap,
+                eventsOfInterest: mask,
+                callback: keyboardCoverTap,
+                userInfo: refcon
+            ) else {
+                DispatchQueue.main.async { onReady?(false) }
+                return
+            }
+            DispatchQueue.main.async { [weak self, weak panel] in
+                guard let self, let panel, self.panel === panel else {
+                    CFMachPortInvalidate(port)
+                    return
+                }
+                if let monitor = self.monitor {
+                    NSEvent.removeMonitor(monitor)
+                    self.monitor = nil
+                }
+                self.tap = port
+                let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, port, 0)
+                self.tapSource = source
+                CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+                CGEvent.tapEnable(tap: port, enable: true)
+                onReady?(true)
+            }
+        }
     }
 
     private func handleLocal(_ event: NSEvent) -> NSEvent? {
