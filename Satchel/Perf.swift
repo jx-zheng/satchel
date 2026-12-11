@@ -38,6 +38,7 @@ enum PerfRun {
         let host = NSHostingView(rootView: RootView().environmentObject(model).frame(width: 1440, height: 900))
         host.frame = NSRect(x: 0, y: 0, width: 1440, height: 900)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         window.contentView = host
         window.orderFrontRegardless()
         host.layoutSubtreeIfNeeded()
