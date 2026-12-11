@@ -188,6 +188,7 @@ enum Snapshotter {
             backing: .buffered,
             defer: false
         )
+        window.isReleasedWhenClosed = false
         window.isOpaque = true
         window.backgroundColor = .windowBackgroundColor
         window.contentView = host
