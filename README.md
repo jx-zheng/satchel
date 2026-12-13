@@ -7,11 +7,7 @@ Satchel is a macOS app with 102 tools in one window.
 Files stay on the Mac. There is no account. The app does not upload them.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/home-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/home-light.png">
-    <img alt="The Satchel home screen. The heading reads 102 tools on this Mac, with recent and favorite tools above a list of suggestions." src="docs/screenshots/home-light.png" width="880">
-  </picture>
+  <img alt="The Satchel home screen. The heading reads 102 tools on this Mac, with recent and favorite tools above a list of suggestions." src="docs/screenshots/home-dark.png" width="880">
 </p>
 
 ## Screenshots
@@ -19,11 +15,7 @@ Files stay on the Mac. There is no account. The app does not upload them.
 The sidebar lists eight categories. Typing in the search box narrows the list as you type, and `pdf` leaves 21 tools.
 
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/search-dark.png">
-    <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/search-light.png">
-    <img alt="Satchel search results for pdf, a list of 21 tools with a one line description each." src="docs/screenshots/search-light.png" width="880">
-  </picture>
+  <img alt="Satchel search results for pdf, a list of 21 tools with a one line description each." src="docs/screenshots/search-dark.png" width="880">
 </p>
 
 Two tools with input loaded. In QR Code, the link in the field becomes a code that decodes back to the same text. Copy puts the image on the clipboard, and Save PNG writes it to Downloads/Satchel. Batch Rename lists every file name before and after the change, and nothing on disk moves until you press Rename.
@@ -31,18 +23,10 @@ Two tools with input loaded. In QR Code, the link in the field becomes a code th
 <table>
   <tr>
     <td width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/qr-code-dark.png">
-        <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/qr-code.png">
-        <img alt="The QR Code tool showing a code for the Satchel repository link." src="docs/screenshots/qr-code.png">
-      </picture>
+      <img alt="The QR Code tool showing a code for the Satchel repository link." src="docs/screenshots/qr-code-dark.png">
     </td>
     <td width="50%">
-      <picture>
-        <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/batch-rename-dark.png">
-        <source media="(prefers-color-scheme: light)" srcset="docs/screenshots/batch-rename.png">
-        <img alt="The Batch Rename tool replacing IMG_ with Lisbon- in four file names, with the old and new names listed." src="docs/screenshots/batch-rename.png">
-      </picture>
+      <img alt="The Batch Rename tool replacing IMG_ with Lisbon- in four file names, with the old and new names listed." src="docs/screenshots/batch-rename-dark.png">
     </td>
   </tr>
 </table>
