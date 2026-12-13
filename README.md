@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/icon.png" alt="Satchel icon" width="128"></p>
+
 # Satchel
 
 Satchel is a macOS app with 102 tools in one window.
@@ -47,13 +49,7 @@ Two tools with input loaded. In QR Code, the link in the field becomes a code th
 
 The tool shots use sample file names and a public link as the sample text. Every screenshot is rendered offscreen at 2x.
 
-The Dock icon is a teal kit bag. It shows an open bag with a wrench and a pencil. `scripts/make_app_icon.py` draws that icon (concept B). Pillow and numpy have to be installed before a redraw:
-
-```bash
-python3 scripts/make_app_icon.py --concept B --iconset Satchel/Assets.xcassets/AppIcon.appiconset
-```
-
-The 16 and 32 point slots are drawn on a pixel grid. Larger slots come from a supersampled master.
+The Dock icon is a teal kit bag. It shows an open bag with a wrench and a pencil.
 
 ## Layout
 
